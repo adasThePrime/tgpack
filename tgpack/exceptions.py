@@ -1,8 +1,8 @@
 """
 Exceptions hierarchy for the tgpack library.
 
-All exceptions inherit from :class:`TgpackError` so callers can catch everything with a
-single ``except TgpackError``.
+All exceptions inherit from :class:`TgPackError` so callers can catch everything with a
+single ``except TgPackError``.
 """
 
 
