@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "tgpack"
-version = "1.0.0"
+version = "1.0.1"
 requires-python = ">=3.10"
 description = "Lightweight, zero-dependency binary packing and validation for Telegram Bot callback_data"
 authors = [{ name = "adasThePrime", email = "adasThePrime@proton.me" }]
