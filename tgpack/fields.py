@@ -1,0 +1,1941 @@
+"""
+Field type definitions for Telegram callback data schemas.
+
+Each field type knows how to validate, write (serialize) and read (deserialize) its
+values. Field types are used as **annotations** on :class:`~tgpack.schema.CallbackData`
+subclasses::
+
+    class Vote(CallbackData, prefix=1):
+        poll_id: UInt16
+        option: UInt8
+
+Parameterized fields use ``__class_getitem__``::
+
+    name: FixedStr[10]
+    color: Enum8[Color]
+    flags: BitFlags["read", "write"]
+    extra: Maybe[UInt32]
+
+The :func:`field` function provides defaults and validators::
+
+    score: UInt8 = field(ge=0, le=100, default=50)
+"""
+
+from __future__ import annotations
+
+import functools
+import re
+import struct
+from enum import IntEnum
+from typing import Any, Callable
+
+from .buffer import Buffer, Reader
+from .exceptions import PackError, SchemaError, UnpackError, ValidationError
+
+
+class _MissingSentinel:
+    """Sentinel for missing default values."""
+
+    def __repr__(self) -> str:
+        return "MISSING"
+
+    def __bool__(self) -> bool:
+        return False
+
+
+MISSING = _MissingSentinel()
+"""Sentinel indicating no default value was provided."""
+
+
+class Field:
+    """
+    Abstract base for all field types.
+
+    Subclasses must implement :meth:`validate`, :meth:`write` and :meth:`read`. They
+    should also set :attr:`min_size` and :attr:`max_size`.
+
+    Attributes
+    ----------
+    min_size : int | float
+        Minimum number of bytes this field occupies.
+    max_size : int | float
+        Maximum number of bytes this field occupies.
+    """
+
+    min_size: int = 0
+    max_size: int | float = 0
+    _requires_params: bool = False
+
+    __slots__ = ()
+
+    @property
+    def fixed_size(self) -> int | None:
+        """
+        Fixed byte size or ``None`` if variable-length.
+
+        Returns
+        -------
+        int | None
+            The fixed byte width, or ``None`` if variable-length.
+        """
+        if self.min_size == self.max_size:
+            return self.min_size
+        return None
+
+    def validate(self, value: Any) -> None:
+        """
+        Validate that *value* is acceptable for this field.
+
+        Parameters
+        ----------
+        value : Any
+            The value to check.
+
+        Raises
+        ------
+        ValidationError
+            If the value is invalid.
+        """
+        raise NotImplementedError
+
+    def write(self, buf: Buffer, value: Any) -> None:
+        """
+        Serialize *value* into *buf*.
+
+        Parameters
+        ----------
+        buf : Buffer
+            Target buffer.
+        value: Any
+            Value to serialize.
+        """
+        raise NotImplementedError
+
+    def read(self, reader: Reader) -> Any:
+        """
+        Deserialize a value from *reader*.
+
+        Parameters
+        ----------
+        reader : Reader
+            Source reader.
+
+        Returns
+        -------
+        Any
+            The deserialized value.
+        """
+        raise NotImplementedError
+
+    def size_of(self, value: Any) -> int:
+        """
+        Exact byte size of *value* when serialized.
+
+        Parameters
+        ----------
+        value : Any
+            The value to measure.
+
+        Returns
+        -------
+        int
+            Byte count.
+        """
+        if self.fixed_size is not None:
+            return self.fixed_size
+
+        buf = Buffer()
+        self.write(buf, value)
+        return len(buf)
+
+
+class FieldInfo:
+    """
+    Metadata for a single field within a schema.
+
+    Parameters
+    ----------
+    name : str
+        Field name.
+    field : Field
+        The field type instance.
+    default : Any, optional
+        Default value, or :data:`MISSING`.
+    validators : list[callable], optional
+        Extra validators from :func:`field`.
+
+    Attributes
+    ----------
+    name : str
+        The field name.
+    field : Field
+        The field type instance.
+    default : Any
+        Default value or :data:`MISSING`.
+    has_default : bool
+        Whether a default value was provided.
+    validators : list[callable]
+        Extra validators to run after type-level validation.
+    """
+
+    __slots__ = ("name", "field", "default", "validators")
+
+    def __init__(
+        self,
+        name: str,
+        field: Field,
+        default: Any = MISSING,
+        validators: list[Callable] | None = None,
+    ) -> None:
+        self.name = name
+        self.field = field
+        self.default = default
+        self.validators = validators or []
+
+    @property
+    def has_default(self) -> bool:
+        """
+        Whether this field has a default value.
+
+        Returns
+        -------
+        bool
+            ``True`` if a default value was provided, ``False`` otherwise.
+        """
+        return not isinstance(self.default, _MissingSentinel)
+
+
+class FieldSpec:
+    """
+    Configuration object returned by :func:`field`.
+
+    Holds a default value and a list of validator callables. The metaclass inspects this
+    to populate :class:`FieldInfo`.
+
+    Parameters
+    ----------
+    default : Any
+        Default value, or :data:`MISSING`.
+    validators : list[callable]
+        List of validator functions ``(value) -> None``.
+
+    Attributes
+    ----------
+    default : Any
+        The default value.
+    validators : list[callable]
+        Validator functions to run after field-level validation.
+    """
+
+    __slots__ = ("default", "validators")
+
+    def __init__(
+        self, default: Any = MISSING, validators: list[Callable] | None = None
+    ) -> None:
+        self.default = default
+        self.validators = validators or []
+
+    def __repr__(self) -> str:
+        return f"FieldSpec(default={self.default!r}, validators={self.validators!r})"
+
+
+class _IntField(Field):
+    """
+    Base for fixed-width integer fields.
+
+    Parameters
+    ----------
+    fmt : str
+        ``struct`` format character (e.g. ``"B"``, ``"H"``).
+    size : int
+        Byte width.
+    signed : bool
+        Whether the integer is signed.
+    """
+
+    __slots__ = ("_fmt", "_size", "_signed", "_lo", "_hi", "min_size", "max_size")
+
+    def __init__(self, fmt: str, size: int, signed: bool) -> None:
+        self._fmt = f"!{fmt}"
+        self._size = size
+        self._signed = signed
+        if signed:
+            self._lo = -(1 << (size * 8 - 1))
+            self._hi = (1 << (size * 8 - 1)) - 1
+        else:
+            self._lo = 0
+            self._hi = (1 << (size * 8)) - 1
+        self.min_size = size
+        self.max_size = size
+
+    def validate(self, value: int) -> None:
+        """
+        Validate an integer value.
+
+        Parameters
+        ----------
+        value : int
+            Must be an ``int`` in the valid range.
+
+        Raises
+        ------
+        ValidationError
+            If the value is not a valid integer or out of range.
+        """
+        if isinstance(value, bool) or not isinstance(value, int):
+            raise ValidationError(f"Expected int, got {type(value).__name__}")
+        if value < self._lo or value > self._hi:
+            raise ValidationError(f"Value out of range [{self._lo}, {self._hi}]")
+
+    def write(self, buf: Buffer, value: int) -> None:
+        """
+        Serialize the integer.
+
+        Parameters
+        ----------
+        buf : Buffer
+            Target buffer.
+        value : int
+            Integer value.
+        """
+        buf.write(struct.pack(self._fmt, value))
+
+    def read(self, reader: Reader) -> int:
+        """
+        Deserialize an integer.
+
+        Parameters
+        ----------
+        reader : Reader
+            Source reader.
+
+        Returns
+        -------
+        int
+            The deserialized integer value.
+        """
+        data = reader.read(self._size)
+        (val,) = struct.unpack(self._fmt, data)
+        return val
+
+
+class UInt8(_IntField):
+    """Unsigned 8-bit integer field (1 byte, range 0 to 255)."""
+
+    __slots__ = ()
+
+    def __init__(self) -> None:
+        super().__init__("B", 1, False)
+
+
+class UInt16(_IntField):
+    """Unsigned 16-bit integer field (2 bytes, range 0 to 65,535)."""
+
+    __slots__ = ()
+
+    def __init__(self) -> None:
+        super().__init__("H", 2, False)
+
+
+class UInt32(_IntField):
+    """Unsigned 32-bit integer field (4 bytes, range 0 to 4,294,967,295)."""
+
+    __slots__ = ()
+
+    def __init__(self) -> None:
+        super().__init__("I", 4, False)
+
+
+class UInt64(_IntField):
+    """Unsigned 64-bit integer field (8 bytes, range 0 to
+    18,446,744,073,709,551,615)."""
+
+    __slots__ = ()
+
+    def __init__(self) -> None:
+        super().__init__("Q", 8, False)
+
+
+class Int8(_IntField):
+    """Signed 8-bit integer field (1 byte, range -128 to 127)."""
+
+    __slots__ = ()
+
+    def __init__(self) -> None:
+        super().__init__("b", 1, True)
+
+
+class Int16(_IntField):
+    """Signed 16-bit integer field (2 bytes, range -32,768 to 32,767)."""
+
+    __slots__ = ()
+
+    def __init__(self) -> None:
+        super().__init__("h", 2, True)
+
+
+class Int32(_IntField):
+    """Signed 32-bit integer field (4 bytes, range -2,147,483,648 to 2,147,483,647)."""
+
+    __slots__ = ()
+
+    def __init__(self) -> None:
+        super().__init__("i", 4, True)
+
+
+class Int64(_IntField):
+    """Signed 64-bit integer field (8 bytes, range -9,223,372,036,854,775,808 to
+    9,223,372,036,854,775,807)."""
+
+    __slots__ = ()
+
+    def __init__(self) -> None:
+        super().__init__("q", 8, True)
+
+
+def _write_varint(buf: Buffer, value: int) -> None:
+    """
+    Write a non-negative 32-bit integer as LEB128 into *buf*.
+
+    Parameters
+    ----------
+    buf : Buffer
+        Target buffer.
+    value : int
+        Non-negative integer.
+
+    Raises
+    ------
+    ValidationError
+        If *value* is negative or exceeds ``0xFFFFFFFF``.
+    """
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise ValidationError(f"Expected int, got {type(value).__name__}")
+    if value < 0 or value > 0xFFFFFFFF:
+        raise ValidationError("VarInt value out of range 0 to 4,294,967,295")
+    while True:
+        byte = value & 0x7F
+        value >>= 7
+        if value:
+            buf.write_byte(byte | 0x80)
+        else:
+            buf.write_byte(byte)
+            break
+
+
+def _read_varint(reader: Reader) -> int:
+    """
+    Read a 32-bit LEB128 integer from *reader*.
+
+    Parameters
+    ----------
+    reader : Reader
+        Source reader.
+
+    Returns
+    -------
+    int
+        The deserialized non-negative integer.
+
+    Raises
+    ------
+    UnpackError
+        If the varint exceeds 32-bit maximum.
+    """
+    result = 0
+    shift = 0
+    while True:
+        if shift > 28:
+            raise UnpackError("VarInt exceeds 32-bit maximum")
+        byte = reader.read_byte()
+        result |= (byte & 0x7F) << shift
+        if not (byte & 0x80):
+            if result > 0xFFFFFFFF:
+                raise UnpackError("VarInt exceeds 32-bit maximum")
+            return result
+        shift += 7
+
+
+def _varint_size(value: int) -> int:
+    """
+    Return the LEB128 byte length of *value*.
+
+    Parameters
+    ----------
+    value : int
+        Non-negative 32-bit integer
+
+    Returns
+    -------
+    int
+        Number of bytes (1-5).
+
+    Raises
+    ------
+    ValidationError
+        If *value* is negative or exceeds ``0xFFFFFFFF``.
+    """
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise ValidationError(f"Expected int, got {type(value).__name__}")
+    if value < 0 or value > 0xFFFFFFFF:
+        raise ValidationError("VarInt value out of range 0 to 4,294,967,295")
+    if value == 0:
+        return 1
+    n = 0
+    v = value
+    while v:
+        v >>= 7
+        n += 1
+    return n
+
+
+class VarInt(Field):
+    """
+    Variable-length unsigned integer (LEB128 encoding).
+
+    Uses 1-5 bytes depending on magnitude.
+    """
+
+    min_size: int = 1
+    max_size: int = 5
+
+    def validate(self, value: int) -> None:
+        """
+        Validate a non-negative integer.
+
+        Parameters
+        ----------
+        value : int
+            Must be ``int >= 0``.
+
+        Raises
+        ------
+        ValidationError
+            If the value is not a valid non-negative 32-bit integer.
+        """
+        if isinstance(value, bool) or not isinstance(value, int):
+            raise ValidationError(f"Expected int, got {type(value).__name__}")
+        if value < 0:
+            raise ValidationError("VarInt cannot be negative")
+        if value > 0xFFFFFFFF:
+            raise ValidationError("VarInt value exceeds 32-bit maximum")
+
+    def write(self, buf: Buffer, value: int) -> None:
+        """
+        Serialize using LEB128 encoding.
+
+        Parameters
+        ----------
+        buf : Buffer
+            Target buffer.
+        value : int
+            Non-negative integer.
+
+        Raises
+        ------
+        ValidationError
+            If *value* is negative or exceeds ``0xFFFFFFFF``.
+        """
+        _write_varint(buf, value)
+
+    def read(self, reader: Reader) -> int:
+        """
+        Deserialize a LEB128-encoded integer.
+
+        Parameters
+        ----------
+        reader : Reader
+            Source reader.
+
+        Returns
+        -------
+        int
+            The deserialized non-negative integer.
+
+        Raises
+        ------
+        UnpackError
+            If the varint exceeds 32-bit maximum.
+        """
+        return _read_varint(reader)
+
+    def size_of(self, value: int) -> int:
+        """
+        Exact byte size of *value* in LEB128.
+
+        Parameters
+        ----------
+        value : int
+            Non-negative integer.
+
+        Returns
+        -------
+        int
+            Number of bytes (1-5).
+
+        Raises
+        ------
+        ValidationError
+            If *value* is negative or exceeds ``0xFFFFFFFF``.
+        """
+        return _varint_size(value)
+
+
+class Bool(Field):
+    """
+    Boolean field stored as a single byte (``0x00`` / ``0x01``).
+
+    Accepts both ``bool`` and ``int`` types on input.
+    """
+
+    min_size: int = 1
+    max_size: int = 1
+
+    def validate(self, value: Any) -> None:
+        """
+        Validate that a value is an integer or boolean.
+
+        Parameters
+        ----------
+        value : Any
+            Must be ``bool`` or ``int``.
+
+        Raises
+        ------
+        ValidationError
+            If the value is neither bool nor int.
+        """
+        if not isinstance(value, (bool, int)):
+            raise ValidationError(f"Expected bool or int, got {type(value).__name__}")
+
+    def write(self, buf: Buffer, value: Any) -> None:
+        """
+        Serialize the boolean.
+
+        Parameters
+        ----------
+        buf : Buffer
+            Target buffer.
+        value : bool | int
+            Truthy/falsy value.
+        """
+        buf.write_byte(0x01 if value else 0x00)
+
+    def read(self, reader: Reader) -> bool:
+        """
+        Deserialize a boolean.
+
+        Parameters
+        ----------
+        reader : Reader
+            Source reader.
+
+        Returns
+        -------
+        bool
+            The deserialized boolean value.
+        """
+        return bool(reader.read_byte())
+
+
+class _FloatField(Field):
+    """
+    Base for fixed-width float fields.
+
+    Parameters
+    ----------
+    fmt : str
+        ``struct`` format string (e.g. ``"!e"``, ``"!f"``).
+    size : int
+        Byte width.
+    """
+
+    __slots__ = ("_fmt", "_size", "min_size", "max_size")
+
+    def __init__(self, fmt: str, size: int) -> None:
+        self._fmt = fmt
+        self._size = size
+        self.min_size = size
+        self.max_size = size
+
+    def validate(self, value: int | float) -> None:
+        """
+        Validate a numeric value.
+
+        Parameters
+        ----------
+        value : int | float
+            Must be ``int`` or ``float``.
+
+        Raises
+        ------
+        ValidationError
+            If the value is not numeric or overflows the float format.
+        """
+        if not isinstance(value, (int, float)) or isinstance(value, bool):
+            raise ValidationError(f"Expected int or float, got {type(value).__name__}")
+        try:
+            struct.pack(self._fmt, value)
+        except (OverflowError, struct.error) as exc:
+            raise ValidationError(
+                f"Value out of range for {type(self).__name__}"
+            ) from exc
+
+    def write(self, buf: Buffer, value: float) -> None:
+        """
+        Serialize the float.
+
+        Parameters
+        ----------
+        buf : Buffer
+            Target buffer.
+        value : float
+            Numeric value.
+        """
+        buf.write(struct.pack(self._fmt, value))
+
+    def read(self, reader: Reader) -> float:
+        """
+        Deserialize a float.
+
+        Parameters
+        ----------
+        reader : Reader
+            Source reader.
+
+        Returns
+        -------
+        float
+            The deserialized floating-point value.
+        """
+        data = reader.read(self._size)
+        (val,) = struct.unpack(self._fmt, data)
+        return float(val)
+
+
+class Float16(_FloatField):
+    """Half-precision (16-bit) float field (2 bytes)."""
+
+    __slots__ = ()
+
+    def __init__(self) -> None:
+        super().__init__("!e", 2)
+
+
+class Float32(_FloatField):
+    """Single-precision (32-bit) float field (4 bytes)."""
+
+    __slots__ = ()
+
+    def __init__(self) -> None:
+        super().__init__("!f", 4)
+
+
+class Str(Field):
+    """
+    Variable-length UTF-8 string with varint length prefix.
+
+    Use ``Str[max_bytes]`` to constrain the maximum encoded size.
+
+    Examples
+    --------
+    >>> tag: Str             # unlimited
+    >>> short: Str[32]       # max 32 UTF-8 bytes
+    """
+
+    min_size: int = 1
+    max_size: int | float = float("inf")
+
+    _max_bytes: int | None = None
+
+    @classmethod
+    @functools.lru_cache(maxsize=256)
+    def __class_getitem__(cls, max_bytes: int) -> type[Str]:
+        """
+        Create a size-constrained ``Str`` variant.
+
+        Parameters
+        ----------
+        max_bytes : int
+            Maximum number of UTF-8 bytes allowed.
+
+        Returns
+        -------
+        type[Str]
+            A new ``Str`` subclass with the constraint applied.
+
+        Raises
+        ------
+        TypeError
+            If *max_bytes* is not an integer.
+        ValueError
+            If *max_bytes* is negative or exceeds 4,294,967,295.
+        """
+        if isinstance(max_bytes, bool) or not isinstance(max_bytes, int):
+            raise TypeError(
+                f"Str[...] size must be int, got {type(max_bytes).__name__}"
+            )
+        if max_bytes < 0 or max_bytes > 0xFFFFFFFF:
+            raise ValueError(
+                f"Str[...] size must be in range 0 to 4,294,967,295, got {max_bytes}"
+            )
+        ns: dict[str, Any] = {
+            "_max_bytes": max_bytes,
+            "min_size": 1,
+            "max_size": _varint_size(max_bytes) + max_bytes,
+        }
+        return type(f"Str[{max_bytes}]", (cls,), ns)
+
+    def validate(self, value: str) -> None:
+        """
+        Validate a string value.
+
+        Parameters
+        ----------
+        value : str
+            Must be a ``str`` encodable as UTF-8.
+
+        Raises
+        ------
+        ValidationError
+            If the value is not a string, contains invalid UTF-8 characters or exceeds
+            the maximum byte limit.
+        """
+        if not isinstance(value, str):
+            raise ValidationError(f"Expected str, got {type(value).__name__}")
+        try:
+            encoded = value.encode("utf-8")
+        except UnicodeEncodeError as exc:
+            raise ValidationError("String contains invalid UTF-8 characters") from exc
+        if self._max_bytes is not None and len(encoded) > self._max_bytes:
+            raise ValidationError(
+                f"String encodes to {len(encoded)} bytes, "
+                f"exceeds limit of {self._max_bytes}"
+            )
+
+    def write(self, buf: Buffer, value: str) -> None:
+        """
+        Serialize the string with varint length prefix.
+
+        Parameters
+        ----------
+        buf : Buffer
+            Target buffer.
+        value : str
+            String value.
+        """
+        encoded = value.encode("utf-8")
+        _write_varint(buf, len(encoded))
+        buf.write(encoded)
+
+    def read(self, reader: Reader) -> str:
+        """
+        Deserialize a varint-prefixed string.
+
+        Parameters
+        ----------
+        reader : Reader
+            Source reader.
+
+        Returns
+        -------
+        str
+            The decoded UTF-8 string.
+
+        Raises
+        ------
+        UnpackError
+            If the data contains invalid UTF-8 bytes.
+        """
+        length = _read_varint(reader)
+        if self._max_bytes is not None and length > self._max_bytes:
+            raise UnpackError(
+                f"String length {length} exceeds {type(self).__name__} "
+                f"limit of {self._max_bytes} bytes"
+            )
+        data = reader.read(length)
+        try:
+            return data.decode("utf-8")
+        except UnicodeDecodeError as exc:
+            raise UnpackError(f"Invalid UTF-8 in {type(self).__name__}") from exc
+
+    def size_of(self, value: str) -> int:
+        """
+        Byte size including varint length prefix.
+
+        Parameters
+        ----------
+        value : str
+            String value.
+
+        Returns
+        -------
+        int
+            Total encoded byte size (length prefix + UTF-8 payload).
+        """
+        n = len(value.encode("utf-8"))
+        return _varint_size(n) + n
+
+
+class FixedStr(Field):
+    """
+    Fixed-width UTF-8 string field (zero-padded).
+
+    Trailing NUL bytes (``\\x00``) are stripped on read, so strings ending in NUL bytes
+    will not preserve those trailing NULs.
+
+    Must be parameterized: ``FixedStr[size]``.
+
+    Examples
+    --------
+    >>> code: FixedStr[4]    # exactly 4 bytes
+    """
+
+    _size: int = 0
+    _requires_params: bool = True
+
+    @classmethod
+    @functools.lru_cache(maxsize=256)
+    def __class_getitem__(cls, size: int) -> type[FixedStr]:
+        """
+        Create a fixed-width string field type.
+
+        Parameters
+        ----------
+        size : int
+            Fixed byte width.
+
+        Returns
+        -------
+        type[FixedStr]
+            A new ``FixedStr`` subclass of width *size*.
+
+        Raises
+        ------
+        TypeError
+            If *size* is not an integer.
+        ValueError
+            If *size* is not positive.
+        """
+        if isinstance(size, bool) or not isinstance(size, int):
+            raise TypeError(
+                f"FixedStr[...] size must be int, got {type(size).__name__}"
+            )
+        if size <= 0:
+            raise ValueError(f"FixedStr[...] size must be > 0, got {size}")
+        ns: dict[str, Any] = {
+            "_size": size,
+            "_requires_params": False,
+            "min_size": size,
+            "max_size": size,
+        }
+        return type(f"FixedStr[{size}]", (cls,), ns)
+
+    def validate(self, value: str) -> None:
+        """
+        Validate a string fits in the fixed width.
+
+        Parameters
+        ----------
+        value : str
+            Must be a ``str`` whose UTF-8 encoding fits.
+
+        Raises
+        ------
+        ValidationError
+            If the value is not a string, contains invalid UTF-8 characters or exceeds
+            the maximum byte limit.
+        """
+        if not isinstance(value, str):
+            raise ValidationError(f"Expected str, got {type(value).__name__}")
+        try:
+            encoded = value.encode("utf-8")
+        except UnicodeEncodeError as exc:
+            raise ValidationError("String contains invalid UTF-8 characters") from exc
+        if len(encoded) > self._size:
+            raise ValidationError(
+                f"String encodes to {len(encoded)} bytes, "
+                f"exceeds fixed size {self._size}"
+            )
+
+    def write(self, buf: Buffer, value: str) -> None:
+        """
+        Serialize zero-padded to exactly ``_size`` bytes.
+
+        Parameters
+        ----------
+        buf : Buffer
+            Target buffer.
+        value : str
+            String value.
+        """
+        encoded = value.encode("utf-8")
+        buf.write(encoded.ljust(self._size, b"\x00"))
+
+    def read(self, reader: Reader) -> str:
+        """
+        Deserialize a fixed-width string (strips NUL bytes).
+
+        Parameters
+        ----------
+        reader : Reader
+            Source reader.
+
+        Returns
+        -------
+        str
+            The decoded UTF-8 string with trailing NUL bytes removed.
+
+        Raises
+        ------
+        UnpackError
+            If the data contains invalid UTF-8 bytes.
+        """
+        data = reader.read(self._size)
+        try:
+            return data.rstrip(b"\x00").decode("utf-8")
+        except UnicodeDecodeError as exc:
+            raise UnpackError(f"Invalid UTF-8 in {type(self).__name__}") from exc
+
+
+class RawBytes(Field):
+    """Variable-length byte sequence with varint length prefix."""
+
+    min_size: int = 1
+    max_size: int | float = float("inf")
+
+    def validate(self, value: bytes) -> None:
+        """
+        Validate a bytes value.
+
+        Parameters
+        ----------
+        value : bytes
+            Must be ``bytes``.
+
+        Raises
+        ------
+        ValidationError
+            If the value is not bytes.
+        """
+        if not isinstance(value, bytes):
+            raise ValidationError(f"Expected bytes, got {type(value).__name__}")
+
+    def write(self, buf: Buffer, value: bytes) -> None:
+        """
+        Serialize with varint length prefix.
+
+        Parameters
+        ----------
+        buf : Buffer
+            Target buffer.
+        value : bytes
+            Byte data.
+        """
+        _write_varint(buf, len(value))
+        buf.write(value)
+
+    def read(self, reader: Reader) -> bytes:
+        """
+        Deserialize a varint-prefixed byte sequence.
+
+        Parameters
+        ----------
+        reader : Reader
+            Source reader.
+
+        Returns
+        -------
+        bytes
+            The deserialized byte sequence.
+        """
+        length = _read_varint(reader)
+        return reader.read(length)
+
+
+class FixedBytes(Field):
+    """
+    Fixed-width byte field (zero-padded).
+
+    Trailing NUL bytes are preserved on read.
+
+    Must be parameterized: ``FixedBytes[size]``.
+    """
+
+    _size: int = 0
+    _requires_params: bool = True
+
+    @classmethod
+    @functools.lru_cache(maxsize=256)
+    def __class_getitem__(cls, size: int) -> type[FixedBytes]:
+        """
+        Create a fixed-width bytes field type.
+
+        Parameters
+        ----------
+        size : int
+            Fixed byte width.
+
+        Returns
+        -------
+        type[FixedBytes]
+            A new ``FixedBytes`` subclass of width *size*.
+
+        Raises
+        ------
+        TypeError
+            If *size* is not an integer.
+        ValueError
+            If *size* is not positive.
+        """
+        if isinstance(size, bool) or not isinstance(size, int):
+            raise TypeError(
+                f"FixedBytes[...] size must be int, got {type(size).__name__}"
+            )
+        if size <= 0:
+            raise ValueError(f"FixedBytes[...] size must be > 0, got {size}")
+        ns: dict[str, Any] = {
+            "_size": size,
+            "_requires_params": False,
+            "min_size": size,
+            "max_size": size,
+        }
+        return type(f"FixedBytes[{size}]", (cls,), ns)
+
+    def validate(self, value: bytes) -> None:
+        """
+        Validate that bytes fit in the fixed width.
+
+        Parameters
+        ----------
+        value : bytes
+            Must be ``bytes``.
+
+        Raises
+        ------
+        ValidationError
+            If the data is too long or not bytes.
+        """
+        if not isinstance(value, bytes):
+            raise ValidationError(f"Expected bytes, got {type(value).__name__}")
+        if len(value) > self._size:
+            raise ValidationError(
+                f"Data is {len(value)} bytes, exceeds fixed size {self._size}"
+            )
+
+    def write(self, buf: Buffer, value: bytes) -> None:
+        """
+        Serialize zero-padded to exactly ``_size`` bytes.
+
+        Parameters
+        ----------
+        buf : Buffer
+            Target buffer.
+        value : bytes
+            Byte data.
+        """
+        buf.write(value.ljust(self._size, b"\x00"))
+
+    def read(self, reader: Reader) -> bytes:
+        """
+        Deserialize exactly ``_size`` bytes.
+
+        Parameters
+        ----------
+        reader : Reader
+            Source reader.
+
+        Returns
+        -------
+        bytes
+            The raw fixed-width byte slice.
+        """
+        return reader.read(self._size)
+
+
+class _EnumField(Field):
+    """
+    Base for enum fields backed by a fixed-width integer.
+
+    Parameters
+    ----------
+    enum_cls : type[IntEnum]
+        An :class:`~enum.IntEnum` subclass.
+    fmt : str
+        ``struct`` format character.
+    size : int
+        Byte width.
+    """
+
+    __slots__ = ("_enum_cls", "_fmt", "_size", "_lo", "_hi", "min_size", "max_size")
+
+    def __init__(self, enum_cls: type[IntEnum], fmt: str, size: int) -> None:
+        self._enum_cls = enum_cls
+        self._fmt = f"!{fmt}"
+        self._size = size
+        self._lo = 0
+        self._hi = (1 << (size * 8)) - 1
+        self.min_size = size
+        self.max_size = size
+
+    def validate(self, value: int) -> None:
+        """
+        Validate an enum or integer value.
+
+        Parameters
+        ----------
+        value: int
+            Enum member or ``int``.
+
+        Raises
+        ------
+        ValidationError
+            If the value is not numeric or out of range.
+        """
+        if isinstance(value, bool) or not isinstance(value, int):
+            raise ValidationError(
+                f"Expected int or {self._enum_cls.__name__}, got {type(value).__name__}"
+            )
+        if value < self._lo or value > self._hi:
+            raise ValidationError(
+                f"Value {value} out of range [{self._lo}, {self._hi}] "
+                f"for {type(self).__name__}"
+            )
+
+    def write(self, buf: Buffer, value: int) -> None:
+        """
+        Serialize the enum/int value.
+
+        Parameters
+        ----------
+        buf : Buffer
+            Target buffer.
+        value : int
+            Integer value of the enum member.
+        """
+        buf.write(struct.pack(self._fmt, int(value)))
+
+    def read(self, reader: Reader) -> int:
+        """
+        Deserialize an enum value with fallback.
+
+        Returns the enum member if the value is known, otherwise
+        returns the raw integer.
+
+        Parameters
+        ----------
+        reader : Reader
+            Source reader.
+
+        Returns
+        -------
+        int
+            The matching enum member, or the raw integer if unknown.
+        """
+        data = reader.read(self._size)
+        (val,) = struct.unpack(self._fmt, data)
+        try:
+            return self._enum_cls(val)
+        except ValueError:
+            return val
+
+
+class Enum8(Field):
+    """
+    8-bit enum field. Must be parameterized: ``Enum8[MyEnum]``.
+
+    Examples
+    --------
+    >>> class Color(IntEnum):
+    ...     RED = 0
+    ...     GREEN = 1
+    >>> color: Enum8[Color]
+    """
+
+    _requires_params: bool = True
+
+    @classmethod
+    @functools.lru_cache(maxsize=256)
+    def __class_getitem__(cls, enum_cls: type[IntEnum]) -> type[_EnumField]:
+        """
+        Create an 8-bit enum field type.
+
+        Parameters
+        ----------
+        enum_cls : type[IntEnum]
+            An :class:`~enum.IntEnum` subclass.
+
+        Returns
+        -------
+        type[_EnumField]
+            A new 8-bit enum field subclass bound to *enum_cls*.
+
+        Raises
+        ------
+        TypeError
+            If *enum_cls* is not an :class:`~enum.IntEnum` subclass.
+        ValueError
+            If any enum member is out of range 0 to 255.
+        """
+        if not (isinstance(enum_cls, type) and issubclass(enum_cls, IntEnum)):
+            raise TypeError(
+                f"Enum8[...] requires an IntEnum subclass, got {enum_cls!r}"
+            )
+        for member in enum_cls:
+            if not (0 <= int(member) <= 0xFF):
+                raise ValueError(
+                    f"Enum8[...] member {enum_cls.__name__}.{member.name}="
+                    f"{int(member)} out of range 0 to 255"
+                )
+        ns: dict[str, Any] = {"__slots__": (), "_requires_params": False}
+        klass = type(f"Enum8[{enum_cls.__name__}]", (_EnumField,), ns)
+        _original_init = _EnumField.__init__
+
+        def _init(self) -> None:
+            _original_init(self, enum_cls, "B", 1)
+
+        klass.__init__ = _init
+        return klass
+
+
+class Enum16(Field):
+    """
+    16-bit enum field. Must be parameterized: ``Enum16[MyEnum]``.
+
+    Examples
+    --------
+    >>> class Status(IntEnum):
+    ...     OK = 200
+    ...     NOT_FOUND = 404
+    >>> status: Enum16[Status]
+    """
+
+    _requires_params: bool = True
+
+    @classmethod
+    @functools.lru_cache(maxsize=256)
+    def __class_getitem__(cls, enum_cls: type[IntEnum]) -> type[_EnumField]:
+        """
+        Create a 16-bit enum field type.
+
+        Parameters
+        ----------
+        enum_cls : type[IntEnum]
+            An :class:`~enum.IntEnum` subclass.
+
+        Returns
+        -------
+        type[_EnumField]
+            A new 16-bit enum field subclass bound to *enum_cls*.
+
+        Raises
+        ------
+        TypeError
+            If *enum_cls* is not an :class:`~enum.IntEnum` subclass.
+        ValueError
+            If any enum member is out of range 0 to 65,535.
+        """
+        if not (isinstance(enum_cls, type) and issubclass(enum_cls, IntEnum)):
+            raise TypeError(
+                f"Enum16[...] requires an IntEnum subclass, got {enum_cls!r}"
+            )
+        for member in enum_cls:
+            if not (0 <= int(member) <= 0xFFFF):
+                raise ValueError(
+                    f"Enum16[...] member {enum_cls.__name__}.{member.name}="
+                    f"{int(member)} out of range 0 to 65,535"
+                )
+        ns: dict[str, Any] = {"__slots__": (), "_requires_params": False}
+        klass = type(f"Enum16[{enum_cls.__name__}]", (_EnumField,), ns)
+        _original_init = _EnumField.__init__
+
+        def _init(self) -> None:
+            _original_init(self, enum_cls, "H", 2)
+
+        klass.__init__ = _init
+        return klass
+
+
+class Maybe(Field):
+    """
+    Optional field: 1 byte presence flag + inner field if present.
+
+    ``None`` encodes as ``0x00`` (1 byte), a present value encodes as ``0x01`` + the
+    inner field's bytes.
+
+    Must be parameterized: ``Maybe[UInt32]``.
+    """
+
+    _inner_cls: type[Field] | None = None
+    _requires_params: bool = True
+
+    @classmethod
+    @functools.lru_cache(maxsize=256)
+    def __class_getitem__(cls, inner: type[Field]) -> type[Maybe]:
+        """
+        Create an optional wrapper for *inner*.
+
+        Parameters
+        ----------
+        inner : type[Field]
+            The inner field type.
+
+        Returns
+        -------
+        type[Maybe]
+            A new ``Maybe`` subclass wrapping *inner*.
+
+        Raises
+        ------
+        TypeError
+            If *inner* is not a ``Field`` subclass or requires parameters.
+        """
+        if not (isinstance(inner, type) and issubclass(inner, Field)):
+            raise TypeError(f"Maybe[...] requires a Field subclass, got {inner!r}")
+        if getattr(inner, "_requires_params", False):
+            raise TypeError(
+                f"Maybe[...] inner field {inner.__name__} must be parameterized"
+            )
+        inner_inst = inner()
+        ns: dict[str, Any] = {
+            "_inner_cls": inner,
+            "_inner": inner_inst,
+            "_requires_params": False,
+            "min_size": 1,
+            "max_size": 1 + inner_inst.max_size,
+        }
+        return type(f"Maybe[{inner.__name__}]", (cls,), ns)
+
+    def validate(self, value: Any) -> None:
+        """
+        Validate ``None`` or a valid inner value.
+
+        Parameters
+        ----------
+        value : Any
+            ``None`` or a value valid for the inner field.
+
+        Raises
+        ------
+        ValidationError
+            If the value is not None and fails inner validation
+        """
+        if value is not None:
+            self._inner.validate(value)
+
+    def write(self, buf: Buffer, value: Any) -> None:
+        """
+        Serialize with presence byte.
+
+        Parameters
+        ----------
+        buf : Buffer
+            Target buffer.
+        value : Any
+            ``None`` or inner value.
+        """
+        if value is None:
+            buf.write_byte(0x00)
+        else:
+            buf.write_byte(0x01)
+            self._inner.write(buf, value)
+
+    def read(self, reader: Reader) -> Any:
+        """
+        Deserialize with presence byte.
+
+        Parameters
+        ----------
+        reader : Reader
+            Source reader.
+
+        Returns
+        -------
+        Any
+            ``None`` if absent, otherwise the inner value.
+        """
+        flag = reader.read_byte()
+        if flag == 0x00:
+            return None
+        if flag == 0x01:
+            return self._inner.read(reader)
+        raise UnpackError(
+            f"Invalid Maybe presence byte: {flag:#04x} (expected 0x00 or 0x01)"
+        )
+
+
+class BitFlags(Field):
+    """
+    Named boolean flags packed into a single byte (up to 8 flags).
+
+    Must be parameterized: ``BitFlags["flag1", "flag2", ...]``.
+
+    Accepts either a ``dict[str, bool]`` or an ``int`` bitmask.
+
+    Examples
+    --------
+    >>> perms: BitFlags["read", "write", "exec"]
+    """
+
+    _flag_names: tuple[str, ...] = ()
+    _requires_params: bool = True
+
+    @classmethod
+    @functools.lru_cache(maxsize=256)
+    def __class_getitem__(cls, names: str | tuple[str, ...]) -> type[BitFlags]:
+        """
+        Create a BitFlags type with named flags.
+
+        Parameters
+        ----------
+        names : str | tuple[str, ...]
+            Flag names (1 to 8 non-empty strings). A single string becomes a 1-flag
+            type.
+
+        Returns
+        -------
+        type[BitFlags]
+            A new ``BitFlags`` subclass configured with *names*.
+
+        Raises
+        ------
+        TypeError
+            If *names* is not a string or tuple of strings.
+        ValueError
+            If the number of flags is not between 1 and 8.
+        """
+        if isinstance(names, str):
+            names = (names,)
+        if not isinstance(names, tuple) or not all(
+            isinstance(n, str) and n for n in names
+        ):
+            raise TypeError("BitFlags[...] requires 1 to 8 non-empty flag name strings")
+        if not (1 <= len(names) <= 8):
+            raise ValueError(f"BitFlags[...] supports 1 to 8 flags, got {len(names)}")
+        if len(set(names)) != len(names):
+            raise ValueError("BitFlags[...] flag names must be unique")
+        ns: dict[str, Any] = {
+            "_flag_names": names,
+            "_requires_params": False,
+            "min_size": 1,
+            "max_size": 1,
+        }
+        label = ", ".join(f'"{n}"' for n in names)
+        return type(f"BitFlags[{label}]", (cls,), ns)
+
+    def validate(self, value: dict[str, bool] | int) -> None:
+        """
+        Validate flags dict or int bitmask.
+
+        Parameters
+        ----------
+        value : dict[str, bool] | int
+            ``dict[str, bool]`` or ``int``.
+
+        Raises
+        ------
+        ValidationError
+            If the value is not a dict or int, contains unknown flags, or has invalid
+            types. Also raises if the int is out of range for the number of flags.
+        """
+        if isinstance(value, dict):
+            allowed = set(self._flag_names)
+            unknown = set(value.keys()) - allowed
+            if unknown:
+                raise ValidationError(f"Unknown flags: {unknown}")
+            for k, v in value.items():
+                if not isinstance(v, (bool, int)):
+                    raise ValidationError(
+                        f"Flag {k!r} must be bool or int, got {type(v).__name__}"
+                    )
+        elif isinstance(value, bool) or not isinstance(value, int):
+            raise ValidationError(f"Expected dict or int, got {type(value).__name__}")
+        else:
+            max_mask = (1 << len(self._flag_names)) - 1 if self._flag_names else 0xFF
+            if value < 0 or value > max_mask:
+                raise ValidationError(f"Bitmask {value} out of range 0 to {max_mask}")
+
+    def write(self, buf: Buffer, value: dict[str, bool] | int) -> None:
+        """
+        Serialize flags to a single bitmask byte.
+
+        Parameters
+        ----------
+        buf : Buffer
+            Target buffer.
+        value : dict[str, bool] | int
+            Flag values.
+        """
+        if isinstance(value, int):
+            buf.write_byte(value)
+        else:
+            result = 0
+            for i, name in enumerate(self._flag_names):
+                if value.get(name, False):
+                    result |= 1 << i
+            buf.write_byte(result)
+
+    def read(self, reader: Reader) -> dict[str, bool]:
+        """
+        Deserialize a bitmask byte to named flags.
+
+        Parameters
+        ----------
+        reader : Reader
+            Source reader.
+
+        Returns
+        -------
+        dict[str, bool]
+            Flag name -> boolean mapping.
+        """
+        byte = reader.read_byte()
+        return {name: bool(byte & (1 << i)) for i, name in enumerate(self._flag_names)}
+
+
+def _create_field_instance(field_type: type[Field] | Field) -> Field:
+    """
+    Instantiate a Field from a class, or return an existing instance.
+
+    Parameters
+    ----------
+    field_type : type[Field] | Field
+        A :class:`Field` subclass or an already-instantiated field.
+
+    Returns
+    -------
+    Field
+        A usable field instance.
+
+    Raises
+    ------
+    SchemaError
+        If the field class requires parameters but was not parameterized.
+    ValueError
+        If the input is not a valid field class or instance.
+    """
+    if isinstance(field_type, Field):
+        if getattr(type(field_type), "_requires_params", False):
+            cls_name = type(field_type).__name__
+            raise SchemaError(f"{cls_name} must be parameterized, e.g. {cls_name}[...]")
+        return field_type
+    if isinstance(field_type, type) and issubclass(field_type, Field):
+        if getattr(field_type, "_requires_params", False):
+            raise SchemaError(
+                f"{field_type.__name__} must be parameterized, "
+                f"e.g. {field_type.__name__}[...]"
+            )
+        return field_type()
+    raise ValueError(f"Cannot create field from {field_type!r}")
+
+
+def _ge_validator(limit: int | float) -> Callable[[Any], None]:
+    """
+    Create a ``>=`` validator.
+
+    Parameters
+    ----------
+    limit : int | float
+        Lower bound (inclusive).
+
+    Returns
+    -------
+    callable
+        A validator function that raises :class:`ValidationError` if
+        ``value < limit``.
+    """
+
+    def _check(value: Any) -> None:
+        if not (value >= limit):
+            raise ValidationError(f"Value {value} is less than minimum {limit}")
+
+    _check.__qualname__ = f"ge({limit})"
+    return _check
+
+
+def _le_validator(limit: int | float) -> Callable[[Any], None]:
+    """
+    Create a ``<=`` validator.
+
+    Parameters
+    ----------
+    limit : int | float
+        Upper bound (inclusive).
+
+    Returns
+    -------
+    callable
+        A validator function that raises :class:`ValidationError` if ``value > limit``.
+    """
+
+    def _check(value: Any) -> None:
+        if not (value <= limit):
+            raise ValidationError(f"Value {value} exceeds maximum {limit}")
+
+    _check.__qualname__ = f"le({limit})"
+    return _check
+
+
+def _gt_validator(limit: int | float) -> Callable[[Any], None]:
+    """
+    Create a ``>`` validator.
+
+    Parameters
+    ----------
+    limit : int | float
+        Strict lower bound.
+
+    Returns
+    -------
+    callable
+        A validator function that raises :class:`ValidationError` if ``value <= limit``.
+    """
+
+    def _check(value: Any) -> None:
+        if not (value > limit):
+            raise ValidationError(f"Value {value} must be greater than {limit}")
+
+    _check.__qualname__ = f"gt({limit})"
+    return _check
+
+
+def _lt_validator(limit: int | float) -> Callable[[Any], None]:
+    """
+    Create a ``<`` validator.
+
+    Parameters
+    ----------
+    limit : int | float
+        Strict upper bound.
+
+    Returns
+    -------
+    callable
+        A validator function that raises :class:`ValidationError` if ``value >= limit``.
+    """
+
+    def _check(value: Any) -> None:
+        if not (value < limit):
+            raise ValidationError(f"Value {value} must be less than {limit}")
+
+    _check.__qualname__ = f"lt({limit})"
+    return _check
+
+
+def field(
+    default: Any = MISSING,
+    *,
+    ge: int | float | None = None,
+    le: int | float | None = None,
+    gt: int | float | None = None,
+    lt: int | float | None = None,
+    check: Callable | list[Callable] | None = None,
+    pattern: str | None = None,
+    validator: Callable | None = None,
+) -> FieldSpec:
+    """
+    Configure a schema field with defaults and validators.
+
+    Parameters
+    ----------
+    default : Any, optional
+        Default value for the field.
+    ge : int | float | None, optional
+        Minimum value (inclusive): ``value >= ge``.
+    le : int | float | None, optional
+        Maximum value (inclusive): ``value <= le``.
+    gt : int | float | None, optional
+        Strict lower bound: ``value > gt``.
+    lt : int | float | None, optional
+        Strict upper bound: ``value < lt``.
+    check : callable | list[callable] | None, optional
+        One or more validator functions ``(value) -> None``.
+    pattern : str, optional
+        Regex pattern the value must match (for string fields).
+        Uses ``re.match`` (prefix match); anchor with ``^...$`` for
+        a full-string match.
+    validator : callable | None, optional
+        A callable ``(value) -> bool``. Returns ``False`` to reject.
+
+    Returns
+    -------
+    FieldSpec
+        Configuration object for the metaclass.
+
+    Examples
+    --------
+    >>> class Profile(CallbackData, prefix=1):
+    ...     age: UInt8 = field(ge=0, le=150)
+    ...     code: Str = field(pattern=r'^[A-Z]{2}$')
+    ...     score: UInt8 = field(default=50, ge=0, le=100)
+    """
+    validators: list[Callable] = []
+
+    if ge is not None:
+        validators.append(_ge_validator(ge))
+    if le is not None:
+        validators.append(_le_validator(le))
+    if gt is not None:
+        validators.append(_gt_validator(gt))
+    if lt is not None:
+        validators.append(_lt_validator(lt))
+    if pattern is not None:
+        compiled = re.compile(pattern)
+
+        def _pat_check(value: Any) -> None:
+            if not isinstance(value, str) or not compiled.match(value):
+                raise ValidationError(
+                    f"Value {value!r} does not match pattern {pattern!r}"
+                )
+
+        validators.append(_pat_check)
+    if check is not None:
+        if callable(check):
+            validators.append(check)
+        else:
+            validators.extend(check)
+    if validator is not None:
+
+        def _custom_check(value: Any, _fn: Callable = validator) -> None:
+            result = _fn(value)
+            if result is False:
+                raise ValidationError(f"Validator {_fn!r} rejected value {value!r}")
+
+        validators.append(_custom_check)
+
+    return FieldSpec(default=default, validators=validators)
+
+
+def custom_type(
+    name: str,
+    *,
+    encode: Callable[[Any], bytes],
+    decode: Callable[[bytes], Any],
+    size: int,
+    check: Callable[[Any], None] | None = None,
+) -> type[Field]:
+    """
+    Create a fixed-size custom field type from encode/decode functions.
+
+    This is the simplest way to add a new field type without manually subclassing
+    :class:`Field`. For variable-size types, subclass :class:`Field` directly.
+
+    Parameters
+    ----------
+    name : str
+        Name for the generated field class.
+    encode : callable
+        ``(value) -> bytes``. Must return ``bytes`` (or ``bytearray``)
+        of length *size*.  Any exception raised or invalid return
+        value is wrapped in :class:`~tgpack.exceptions.PackError`.
+    decode : callable
+        ``(bytes) -> value``. Receives exactly *size* bytes. Any
+        exception raised is wrapped in
+        :class:`~tgpack.exceptions.UnpackError`.
+    size : int
+        Fixed byte width of the serialized form.
+    check : callable, optional
+        Validation function ``(value) -> None``. Any exception raised
+        is wrapped in :class:`~tgpack.exceptions.ValidationError`.
+
+    Returns
+    -------
+    type[Field]
+        A new :class:`Field` subclass ready for use in schemas.
+
+    Raises
+    ------
+    TypeError
+        If *size* is not an integer.
+    ValueError
+        If *size* is not positive.
+
+    Examples
+    --------
+    A 3-byte RGB color field:
+
+    >>> from tgpack import custom_type, CallbackData, ValidationError
+    >>>
+    >>> def encode_rgb(value):
+    ...     r, g, b = value
+    ...     return bytes([r, g, b])
+    >>>
+    >>> def decode_rgb(data):
+    ...     return (data[0], data[1], data[2])
+    >>>
+    >>> def check_rgb(value):
+    ...     if not (isinstance(value, (tuple, list)) and len(value) == 3):
+    ...         raise ValidationError("RGB must be a 3-tuple")
+    ...     if not all(0 <= c <= 255 for c in value):
+    ...         raise ValidationError("RGB components must be 0-255")
+    >>>
+    >>> RGB = custom_type("RGB", encode=encode_rgb, decode=decode_rgb,
+    ...                   size=3, check=check_rgb)
+    >>>
+    >>> class Theme(CallbackData, prefix=1):
+    ...     color: RGB
+
+    A 4-byte Unix timestamp:
+
+    >>> import struct
+    >>> Timestamp = custom_type(
+    ...     "Timestamp",
+    ...     encode=lambda v: struct.pack("!I", int(v)),
+    ...     decode=lambda b: struct.unpack("!I", b)[0],
+    ...     size=4
+    ... )
+    """
+    if isinstance(size, bool) or not isinstance(size, int):
+        raise TypeError(f"custom_type size must be int, got {type(size).__name__}")
+    if size <= 0:
+        raise ValueError(f"custom_type size must be > 0, got {size}")
+
+    _encode = encode
+    _decode = decode
+    _check = check
+    _size = size
+
+    class _CustomField(Field):
+        min_size = _size
+        max_size = _size
+
+        def validate(self, value: Any) -> None:
+            if _check is not None:
+                try:
+                    _check(value)
+                except ValidationError:
+                    raise
+                except Exception as exc:
+                    raise ValidationError(
+                        f"{name}: validation failed for {value!r}"
+                    ) from exc
+
+        def write(self, buf: Buffer, value: Any) -> None:
+            try:
+                data = _encode(value)
+            except PackError:
+                raise
+            except Exception as exc:
+                raise PackError(f"{name}: encoding failed for {value!r}") from exc
+            if not isinstance(data, (bytes, bytearray)):
+                raise PackError(
+                    f"{name}: encode() must return bytes, got {type(data).__name__}"
+                )
+            if len(data) != _size:
+                raise PackError(
+                    f"{name}: encode() returned {len(data)} bytes, expected {_size}"
+                )
+            buf.write(bytes(data))
+
+        def read(self, reader: Reader) -> Any:
+            data = reader.read(_size)
+            try:
+                return _decode(data)
+            except UnpackError:
+                raise
+            except Exception as exc:
+                raise UnpackError(f"{name}: decoding failed for {data!r}") from exc
+
+    _CustomField.__name__ = name
+    _CustomField.__qualname__ = name
+    return _CustomField

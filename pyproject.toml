@@ -1,0 +1,46 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "tgpack"
+version = "1.0.0"
+requires-python = ">=3.10"
+description = "Lightweight, zero-dependency binary packing and validation for Telegram Bot callback_data"
+authors = [{ name = "adasThePrime", email = "adasThePrime@proton.me" }]
+keywords = [
+    "telegram",
+    "bot",
+    "telegram-bot",
+    "inline-keyboard",
+    "serialization",
+    "binary-packing",
+    "callback",
+    "callback-data"
+]
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+classifiers = [
+    "Development Status :: 5 - Production/Stable",
+    "Intended Audience :: Developers",
+    "License :: OSI Approved :: MIT License",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
+    "Programming Language :: Python :: 3.15",
+    "Programming Language :: Python :: 3.16",
+    "Topic :: Software Development :: Libraries :: Python Modules",
+]
+
+[project.urls]
+Homepage = "https://github.com/adasThePrime/tgpack"
+Documentation = "https://github.com/adasThePrime/tgpack/wiki"
+Issues = "https://github.com/adasThePrime/tgpack/issues"
+
+[tool.hatch.build.targets.wheel]
+packages = ["tgpack"]
