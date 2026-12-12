@@ -26,7 +26,8 @@ from typing import Any, ClassVar, TypeVar
 
 from .buffer import Buffer, Reader
 from .encoding import (CALLBACK_DATA_MAX_BYTES, check_size, decode_base64,
-                       decode_hex, encode_base64, encode_hex)
+                       decode_base85, decode_hex, encode_base64, encode_base85,
+                       encode_hex, get_default_encoding)
 from .exceptions import SchemaError, SizeLimitError, UnpackError
 from .fields import (MISSING, Field, FieldInfo, FieldSpec, Maybe,
                      _create_field_instance)
@@ -339,7 +340,7 @@ class CallbackData(metaclass=_CallbackMeta):
         cls: type[_T],
         data: str | bytes | bytearray | memoryview,
         *,
-        encoding: str = "base64"
+        encoding: str | None = None
     ) -> _T:
         """
         Unpack callback data from a string or bytes.
@@ -352,8 +353,8 @@ class CallbackData(metaclass=_CallbackMeta):
         data : str | bytes | bytearray | memoryview
             The packed callback data to unpack.
         encoding : str, optional
-            Encoding of the packed data if *data* is a string. Options are ``'base64'``
-            (default) or ``'hex'``.
+            Encoding of the packed data if *data* is a string. One of
+            :data:`~tgpack.encoding.SUPPORTED_ENCODINGS`.
     
         Returns
         -------
@@ -369,20 +370,23 @@ class CallbackData(metaclass=_CallbackMeta):
         """
         if isinstance(data, (bytes, bytearray, memoryview)):
             return cls.unpack_bytes(bytes(data))
+        if encoding is None:
+            encoding = get_default_encoding()
         if encoding == "base64":
             try:
                 raw = decode_base64(data)
             except Exception as exc:
-                raise UnpackError(
-                    "Invalid base64 callback data"
-                ) from exc
+                raise UnpackError("Invalid base64 callback data") from exc
+        elif encoding == "base85":
+            try:
+                raw = decode_base85(data)
+            except Exception as exc:
+                raise UnpackError("Invalid base85 callback data") from exc
         elif encoding == "hex":
             try:
                 raw = decode_hex(data)
             except Exception as exc:
-                raise UnpackError(
-                    "Invalid hex callback data"
-                ) from exc
+                raise UnpackError("Invalid hex callback data") from exc
         else:
             raise ValueError(f"Unknown encoding: {encoding!r}")
         return cls.unpack_bytes(raw)
@@ -467,25 +471,31 @@ class CallbackData(metaclass=_CallbackMeta):
 
 
     @classmethod
-    def fits(cls, encoding: str = "base64") -> bool:
+    def fits(cls, encoding: str | None = None) -> bool:
         """
         Check if worst-case size fits Telegram's callback-data limit.
     
         Parameters
         ----------
         encoding : str, optional
-            Encoding to check against. Options are ``'base64'`` (default) or ``'hex'``.
+            Encoding to check against. One of
+            :data:`~tgpack.encoding.SUPPORTED_ENCODINGS`.
     
         Returns
         -------
         bool
             ``True`` if the schema always fits.
         """
+        if encoding is None:
+            encoding = get_default_encoding()
         mx = cls.max_size()
         if mx == float("inf"):
             return False
         if encoding == "base64":
             encoded_len = ((mx + 2) // 3) * 4
+        elif encoding == "base85":
+            q, r = divmod(int(mx), 4)
+            encoded_len = q * 5 + (r + 1 if r else 0)
         elif encoding == "hex":
             encoded_len = mx * 2
         else:
@@ -546,7 +556,7 @@ class CallbackData(metaclass=_CallbackMeta):
     def pack(
         self,
         *,
-        encoding: str = "base64",
+        encoding: str | None = None,
         validate_size: bool = True
     ) -> str:
         """
@@ -555,8 +565,8 @@ class CallbackData(metaclass=_CallbackMeta):
         Parameters
         ----------
         encoding : str, optional
-            Encoding to use for the packed data. Options are ``'base64'`` (default) or
-            ``'hex'``.
+            Encoding to use for the packed data. One of
+            :data:`~tgpack.encoding.SUPPORTED_ENCODINGS`.
         validate_size : bool, optional
             Raise :class:`~tgpack.exceptions.SizeLimitError` if the result exceeds
             Telegram's 64-byte limit (default: ``True``).
@@ -572,8 +582,12 @@ class CallbackData(metaclass=_CallbackMeta):
             If *validate_size* is ``True`` and the packed data exceeds 64 bytes.
         """
         raw = self.pack_bytes()
+        if encoding is None:
+            encoding = get_default_encoding()
         if encoding == "base64":
             result = encode_base64(raw)
+        elif encoding == "base85":
+            result = encode_base85(raw)
         elif encoding == "hex":
             result = encode_hex(raw)
         else:

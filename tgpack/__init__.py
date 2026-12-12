@@ -25,11 +25,15 @@ With validation:
 ...     code: Str = field(pattern=r'^[A-Z]{2,3}$')
 """
 
+import warnings
+from typing import Any
+
 from . import validators
 from .buffer import Buffer, Reader
-from .encoding import (BINARY_CAPACITY, CALLBACK_DATA_MAX_BYTES, check_size,
-                       decode, decode_base64, decode_hex, encode,
-                       encode_base64, encode_hex)
+from .encoding import (CALLBACK_DATA_MAX_BYTES, binary_capacity, check_size,
+                       decode, decode_base64, decode_base85, decode_hex,
+                       encode, encode_base64, encode_base85, encode_hex,
+                       get_default_encoding, set_default_encoding)
 from .exceptions import (PackError, PrefixConflictError, SchemaError,
                          SizeLimitError, TgPackError, UnpackError,
                          ValidationError)
@@ -51,14 +55,18 @@ __all__ = [
     "PrefixConflictError",
     # Encoding
     "CALLBACK_DATA_MAX_BYTES",
-    "BINARY_CAPACITY",
+    "binary_capacity",
     "encode_base64",
     "decode_base64",
+    "encode_base85",
+    "decode_base85",
     "encode_hex",
     "decode_hex",
     "encode",
     "decode",
     "check_size",
+    "get_default_encoding",
+    "set_default_encoding",
     # Buffer
     "Buffer",
     "Reader",
@@ -94,5 +102,17 @@ __all__ = [
     # Router
     "CallbackRouter",
     # Validators module
-    "validators",
+    "validators"
 ]
+
+
+def __getattr__(name: str) -> Any:
+    if name == "BINARY_CAPACITY":
+        warnings.warn(
+            "BINARY_CAPACITY is deprecated and will be removed in a future release "
+            "use binary_capacity() instead.",
+            DeprecationWarning,
+            stacklevel=2
+        )
+        return 48
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

@@ -27,7 +27,8 @@ from __future__ import annotations
 from typing import Any
 
 from .buffer import Reader
-from .encoding import decode_base64, decode_hex
+from .encoding import (decode_base64, decode_base85, decode_hex,
+                       get_default_encoding)
 from .exceptions import PrefixConflictError, UnpackError
 from .schema import CallbackData
 
@@ -90,9 +91,11 @@ class CallbackRouter:
             for schema in schemas:
                 self.register(schema)
 
+
     def __repr__(self) -> str:
         names = [s.__name__ for s in self._schemas.values()]
         return f"CallbackRouter({names})"
+
 
     def __contains__(self, item: Any) -> bool:
         """
@@ -115,6 +118,7 @@ class CallbackRouter:
             return prefix is not None and self._schemas.get(prefix) is item
         return False
 
+
     def __len__(self) -> int:
         """
         Number of registered schemas.
@@ -125,6 +129,7 @@ class CallbackRouter:
             The number of registered schemas.
         """
         return len(self._schemas)
+
 
     @property
     def schemas(self) -> dict[int, type[CallbackData]]:
@@ -137,6 +142,7 @@ class CallbackRouter:
             Copy of the ``{prefix: schema}`` mapping.
         """
         return dict(self._schemas)
+
 
     def register(self, schema: type[CallbackData]) -> CallbackRouter:
         """
@@ -173,6 +179,7 @@ class CallbackRouter:
         self._schemas[prefix] = schema
         return self
 
+
     def unregister(self, schema: type[CallbackData]) -> None:
         """
         Remove a schema from the router.
@@ -185,6 +192,7 @@ class CallbackRouter:
         prefix = schema._prefix
         if prefix is not None and prefix in self._schemas:
             del self._schemas[prefix]
+
 
     def get_schema(self, prefix: int) -> type[CallbackData] | None:
         """
@@ -202,8 +210,9 @@ class CallbackRouter:
         """
         return self._schemas.get(prefix)
 
+
     def unpack(
-        self, data: str | bytes | bytearray | memoryview, *, encoding: str = "base64"
+        self, data: str | bytes | bytearray | memoryview, *, encoding: str | None = None
     ) -> CallbackData:
         """
         Decode and route callback data to the correct schema.
@@ -216,8 +225,8 @@ class CallbackRouter:
         data : str | bytes | bytearray | memoryview
             Encoded callback data string **or** raw packed bytes.
         encoding : str, optional
-            ``"base64"`` (default) or ``"hex"``. Only used when
-            *data* is a ``str``.
+            One of :data:`~tgpack.encoding.SUPPORTED_ENCODINGS`. Only used when *data*
+            is a ``str``.
 
         Returns
         -------
@@ -233,11 +242,18 @@ class CallbackRouter:
         """
         if isinstance(data, (bytes, bytearray, memoryview)):
             return self.unpack_bytes(data)
+        if encoding is None:
+            encoding = get_default_encoding()
         if encoding == "base64":
             try:
                 raw = decode_base64(data)
             except Exception as exc:
                 raise UnpackError("Invalid base64 callback data") from exc
+        elif encoding == "base85":
+            try:
+                raw = decode_base85(data)
+            except Exception as exc:
+                raise UnpackError("Invalid base85 callback data") from exc
         elif encoding == "hex":
             try:
                 raw = decode_hex(data)
@@ -246,6 +262,7 @@ class CallbackRouter:
         else:
             raise ValueError(f"Unknown encoding: {encoding!r}")
         return self.unpack_bytes(raw)
+
 
     def unpack_bytes(self, data: bytes | bytearray | memoryview) -> CallbackData:
         """
@@ -274,8 +291,9 @@ class CallbackRouter:
             raise UnpackError(f"Unknown prefix {prefix}, no schema registered")
         return schema.unpack_bytes(data)
 
+
     def try_unpack(
-        self, data: str | bytes | bytearray | memoryview, *, encoding: str = "base64"
+        self, data: str | bytes | bytearray | memoryview, *, encoding: str | None = None
     ) -> CallbackData | None:
         """
         Try to unpack, returning ``None`` on any error.
@@ -287,7 +305,7 @@ class CallbackRouter:
         data : str | bytes | bytearray | memoryview
             Encoded callback data string **or** raw packed bytes.
         encoding : str, optional
-            ``"base64"`` (default) or ``"hex"``. Only used when
+            One of :data:`~tgpack.encoding.SUPPORTED_ENCODINGS`. Only used when
             *data* is a ``str``.
 
         Returns
@@ -299,6 +317,7 @@ class CallbackRouter:
             return self.unpack(data, encoding=encoding)
         except Exception:
             return None
+
 
     def try_unpack_bytes(
         self, data: bytes | bytearray | memoryview
