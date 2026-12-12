@@ -62,6 +62,7 @@ Requires Python 3.10 or later. No runtime dependencies.
 - [Callback Routing](#callback-routing)
 - [Pattern Matching Dispatch](#pattern-matching-dispatch)
 - [Schema Inheritance](#schema-inheritance)
+- [Schema Versioning](#schema-versioning)
 - [Inspection and Debugging](#inspection-and-debugging)
 - [Low Level API](#low-level-api)
 - [Encodings](#encodings)
@@ -234,6 +235,9 @@ class Compact(CallbackData, prefix=1):
 
 Add constraints and validators to any field:
 
+>[!NOTE]
+> **v1.1.0:** `field()` constraints are enforced on both construction and unpacking.
+
 ```python
 from tgpack import CallbackData, Str, UInt8, field
 from tgpack import validators as V
@@ -253,6 +257,9 @@ p.score # 50 (default)
 # Invalid values raise ValidationError:
 UserProfile(age=5, country="US", email="a@b.com", priority=10)   # ValidationError: Value 5 is less than minimum 13
 UserProfile(age=25, country="usa", email="a@b.com", priority=10) # ValidationError: does not match pattern
+
+# Crafted/arbitrary payloads are also rejected on unpack:
+UserProfile.unpack("CgUCVVMHYUBiLmNvbQoy") # ValidationError: Value 5 is less than minimum 13
 ```
 
 ### Constraint shortcuts
@@ -681,6 +688,37 @@ class CommentAction(BaseAction, prefix=31):
 like = LikeAction(user_id=12345, post_id=67890)
 comment = CommentAction(user_id=12345, comment_id=98765, emoji=1)
 ```
+
+## Schema Versioning
+
+tgpack intentionally avoids embedding schema version headers or field tags in the binary payload. Every byte of Telegram's 64-byte `callback_data` limit matters, and adding a dedicated version field would introduce unnecessary overhead to every button, particularly for smaller bots that don't require schema versioning at all.
+
+Instead, schema evolution is handled cleanly through **prefixes**:
+
+1. Keep the legacy schema class and its `prefix` unchanged so inline buttons already sent in user chats continue to work.
+2. Define the updated schema with a new `prefix`.
+3. Register both in `CallbackRouter` and handle them side by side.
+
+```python
+class VoteV1(CallbackData, prefix=1):
+    poll_id: UInt16
+    option: UInt8
+
+class VoteV2(CallbackData, prefix=2):
+    poll_id: UInt32
+    option: UInt8
+    anonymous: Bool = False
+
+router = CallbackRouter([VoteV1, VoteV2])
+
+match router.unpack(callback_query.data):
+    case VoteV1(poll_id=pid, option=opt):
+        record_vote(pid, opt, anonymous=False)
+    case VoteV2(poll_id=pid, option=opt, anonymous=anon):
+        record_vote(pid, opt, anonymous=anon)
+```
+
+*(For purely additive changes, such as appending new fields with default values to an existing schema, older payloads can still be unpacked successfully, with the new fields populated using their default values.)*
 
 ## Inspection and Debugging
 
