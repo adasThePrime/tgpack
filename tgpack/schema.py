@@ -178,8 +178,11 @@ class _CallbackMeta(type):
             if isinstance(attr_type, str):
                 try:
                     attr_type = eval(attr_type, globalns, localns)
-                except Exception:
-                    continue
+                except Exception as exc:
+                    raise SchemaError(
+                        f"In {name}: could not resolve annotation "
+                        f"{attr_type!r} for field '{attr_name}'"
+                    ) from exc
             if not (isinstance(attr_type, type) and issubclass(attr_type, Field)):
                 continue
 
