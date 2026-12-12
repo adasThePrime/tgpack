@@ -32,6 +32,31 @@ from .fields import (MISSING, Field, FieldInfo, FieldSpec, Maybe,
                      _create_field_instance)
 
 
+def _validate_field_value(fi: FieldInfo, value: Any) -> None:
+    """
+    Validate *value* against the field's type constraints and custom validators.
+
+    Custom ``field()`` validators are skipped when *fi* is a :class:`Maybe` field and
+    *value* is ``None``.
+
+    Parameters
+    ----------
+    fi : FieldInfo
+        Field metadata descriptor.
+    value : Any
+        Value to validate.
+
+    Raises
+    ------
+    ValidationError
+        If *value* fails field-level or custom validation.
+    """
+    fi.field.validate(value)
+    if not (isinstance(fi.field, Maybe) and value is None):
+        for v in fi.validators:
+            v(value)
+
+
 def _encode_prefix(prefix: int) -> bytes:
     """
     Encode a schema prefix as a 1-3 byte VarInt.
@@ -270,10 +295,7 @@ class CallbackData(metaclass=_CallbackMeta):
                     f"{type(self).__name__}() missing required field "
                     f"'{fi.name}'"
                 )
-            fi.field.validate(value)
-            if not (isinstance(fi.field, Maybe) and value is None):
-                for v in fi.validators:
-                    v(value)
+            _validate_field_value(fi, value)
             object.__setattr__(self, fi.name, value)
 
 
@@ -401,9 +423,11 @@ class CallbackData(metaclass=_CallbackMeta):
         kwargs: dict[str, Any] = {}
         for fi in cls._fields:
             if fi.has_default and reader.exhausted:
-                kwargs[fi.name] = fi.default
+                value = fi.default
             else:
-                kwargs[fi.name] = fi.field.read(reader)
+                value = fi.field.read(reader)
+            _validate_field_value(fi, value)
+            kwargs[fi.name] = value
 
         obj = object.__new__(cls)
         for k, v in kwargs.items():
