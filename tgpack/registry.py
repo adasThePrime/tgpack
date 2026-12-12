@@ -190,7 +190,7 @@ class CallbackRouter:
             The schema class to remove.
         """
         prefix = schema._prefix
-        if prefix is not None and prefix in self._schemas:
+        if prefix is not None and self._schemas.get(prefix) is schema:
             del self._schemas[prefix]
 
 
