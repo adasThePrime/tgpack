@@ -798,15 +798,32 @@ result, _ = unpack_bitflags(flags, ["read", "write", "execute"])
 ## Encodings
 
 ```python
-from tgpack import decode_base64, decode_hex, encode_base64, encode_hex
+from tgpack import (binary_capacity, decode_base64, decode_base85, decode_hex,
+                    encode_base64, encode_base85, encode_hex,
+                    get_default_encoding, set_default_encoding)
 
-# Default: URL safe Base64 without padding (most compact)
-b64_data = vote.pack()               # "AQAqAQ"
-hex_data = vote.pack(encoding="hex") # "01002a01"
+# Default: URL safe Base64 without padding (48 raw bytes max)
+b64_data = vote.pack()                  # "AQAqAQ"
+# Base85: highest density (up to 51 raw bytes in 64 chars)
+b85_data = vote.pack(encoding="base85") # "0RSoi"
+# Hex: human-readable debugging (32 raw bytes max)
+hex_data = vote.pack(encoding="hex")    # "01002a01"
+
+# Check raw binary byte capacity for any encoding
+binary_capacity()         # 48 (default: base64)
+binary_capacity("base85") # 51
+binary_capacity("hex")    # 32
+
+# Or change the global default encoding once at startup:
+set_default_encoding("base85") # applies to pack(), unpack(), fits(), CallbackRouter
+get_default_encoding()         # "base85"
+binary_capacity()              # 51
+set_default_encoding("base64") # restore default
 
 # Unpack with matching encoding
-vote = Vote.unpack(b64_data)                 # auto base64
-vote = Vote.unpack(hex_data, encoding="hex") # hex
+vote = Vote.unpack(b64_data)                    # auto base64
+vote = Vote.unpack(b85_data, encoding="base85") # base85
+vote = Vote.unpack(hex_data, encoding="hex")    # hex
 
 # Also accepts raw bytes directly
 vote = Vote.unpack(vote.pack_bytes()) # bytes, bytearray, memoryview
@@ -815,7 +832,14 @@ vote = Vote.unpack(vote.pack_bytes()) # bytes, bytearray, memoryview
 raw = vote.pack_bytes()          # b'\x01\x00*\x01'
 encoded = encode_base64(raw)     # "AQAqAQ"
 decoded = decode_base64(encoded) # b'\x01\x00*\x01'
+b85_str = encode_base85(raw)     # "0RSoi"
+raw_b85 = decode_base85(b85_str) # b'\x01\x00*\x01'
+hex_str = encode_hex(raw)        # "01002a01"
+raw_hex = decode_hex(hex_str)    # b'\x01\x00*\x01'
 ```
+
+>[!NOTE]
+> **v1.1.0**: `BINARY_CAPACITY` is deprecated. Use `binary_capacity()` instead, which reflects the active or specified encoding.
 
 ## Security
 
