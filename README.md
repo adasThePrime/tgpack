@@ -722,6 +722,33 @@ match router.unpack(callback_query.data):
 
 *(For purely additive changes, such as appending new fields with default values to an existing schema, older payloads can still be unpacked successfully, with the new fields populated using their default values.)*
 
+### Forward Compatibility
+
+By design, `unpack()` and `unpack_bytes()` ignore any trailing bytes beyond the last declared field. This ensures backward compatibility, allowing trailing fields to be added, removed, or reordered without breaking buttons already present in users' chat histories. Extra bytes are simply ignored and are never read, decoded, or stored.
+
+```python
+# Schema before adding (or after removing) a trailing field:
+class Poll(CallbackData, prefix=1):
+    poll_id: UInt16
+    option: UInt8
+
+# Schema with an extra trailing optional field:
+class PollNew(CallbackData, prefix=1):
+    poll_id: UInt16
+    option: UInt8
+    anonymous: Bool = False
+
+payload = PollNew(poll_id=42, option=1, anonymous=True).pack()
+
+# Unpacks known fields cleanly (trailing byte ignored):
+Poll.unpack(payload) # Poll(poll_id=42, option=1)
+
+# Unpacks older payloads using the default value:
+PollNew.unpack(Poll(poll_id=42, option=1).pack())  # PollNew(poll_id=42, option=1, anonymous=False)
+```
+
+Similarly, `Enum8` and `Enum16` intentionally return unknown enum values as plain `int` instead of raising, so you can freely add or remove enum members without crashing on older buttons. If you want strict enforcement, pair the field with `field(check=V.one_of(*MyEnum))` or `field(validator=lambda v: isinstance(v, MyEnum))`.
+
 ## Inspection and Debugging
 
 ```python
