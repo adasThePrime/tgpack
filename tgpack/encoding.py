@@ -21,12 +21,18 @@ import warnings
 from typing import Any
 
 CALLBACK_DATA_MAX_BYTES: int = 64
+"""Telegram's maximum size of ``callback_data`` in bytes."""
+
 SUPPORTED_ENCODINGS: tuple[str, ...] = ("base64", "base85", "hex")
+"""Names of the supported encodings."""
+
 ENCODING_CAPACITIES: dict[str, int] = {
     "base64": 48,
     "base85": 51,
     "hex": 32
 }
+"""Maximum raw byte count per encoding that fits in :data:`CALLBACK_DATA_MAX_BYTES`."""
+
 _default_encoding: str = "base64"
 
 
