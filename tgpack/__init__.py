@@ -71,7 +71,7 @@ __all__ = [
     # Buffer
     "Buffer",
     "Reader",
-    # Fields & field()
+    # Fields
     "MISSING",
     "Field",
     "FieldInfo",
@@ -107,7 +107,7 @@ __all__ = [
     "CallbackData",
     # Router
     "CallbackRouter",
-    # Validators module
+    # Validators
     "validators"
 ]
 

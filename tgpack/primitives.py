@@ -11,7 +11,31 @@ sequentially over a byte buffer.
 from __future__ import annotations
 
 import struct
+import uuid
+from datetime import datetime, timezone
 from typing import Any
+
+
+def _as_byte_view(
+    data: bytes | bytearray | memoryview,
+) -> bytes | bytearray | memoryview:
+    """
+    Normalize a ``memoryview`` with non-byte format to a byte view.
+
+    Parameters
+    ----------
+    data : bytes | bytearray | memoryview
+        Input buffer.
+
+    Returns
+    -------
+    bytes | bytearray | memoryview
+        The original buffer, or a byte-oriented view/copy if *data* is a ``memoryview``
+        whose ``itemsize != 1`` or ``format != "B"``.
+    """
+    if isinstance(data, memoryview) and (data.itemsize != 1 or data.format != "B"):
+        return data.cast("B") if data.c_contiguous else data.tobytes()
+    return data
 
 
 def _unpack_struct(
@@ -34,6 +58,7 @@ def _unpack_struct(
     tuple[Any, int]
         ``(value, new_offset)``.
     """
+    data = _as_byte_view(data)
     if offset < 0:
         raise ValueError(f"Offset must be >= 0, got {offset}")
     try:
@@ -406,8 +431,9 @@ def unpack_varint(
     Raises
     ------
     ValueError
-        If the varint is truncated or exceeds 4,294,967,295.
+        If the varint is truncated, overlong, or exceeds 4,294,967,295.
     """
+    data = _as_byte_view(data)
     result = 0
     shift = 0
     pos = offset
@@ -418,6 +444,8 @@ def unpack_varint(
             raise ValueError("VarInt truncated")
         byte = data[pos]
         pos += 1
+        if shift > 0 and byte == 0:
+            raise ValueError("Overlong VarInt encoding")
         result |= (byte & 0x7F) << shift
         if not (byte & 0x80):
             if result > 0xFFFFFFFF:
@@ -440,7 +468,14 @@ def pack_bool(value: bool) -> bytes:
     -------
     bytes
         1-byte representation.
+
+    Raises
+    ------
+    TypeError
+        If *value* is not a ``bool``.
     """
+    if not isinstance(value, bool):
+        raise TypeError(f"Expected bool, got {type(value).__name__}")
     return b"\x01" if value else b"\x00"
 
 
@@ -461,9 +496,18 @@ def unpack_bool(
     -------
     tuple[bool, int]
         ``(value, new_offset)``.
+
+    Raises
+    ------
+    ValueError
+        If *offset* is negative, data is truncated, or the byte is not ``0x00``
+        or ``0x01``.
     """
     chunk, end = _slice_exact(data, offset, 1)
-    return bool(chunk[0]), end
+    byte = chunk[0]
+    if byte not in (0, 1):
+        raise ValueError(f"Invalid bool byte: 0x{byte:02x} (expected 0x00 or 0x01)")
+    return byte == 1, end
 
 
 def pack_float16(value: float) -> bytes:
@@ -561,7 +605,13 @@ def _slice_exact(
     -------
     tuple[bytes, int]
         ``(value, new_offset)``.
+
+    Raises
+    ------
+    ValueError
+        If *offset* is negative, *length* is negative, or the buffer is truncated.
     """
+    data = _as_byte_view(data)
     if offset < 0:
         raise ValueError(f"Offset must be >= 0, got {offset}")
     if length < 0 or offset + length > len(data):
@@ -587,6 +637,8 @@ def pack_string(value: str) -> bytes:
     bytes
         Varint-prefixed UTF-8 bytes.
     """
+    if not isinstance(value, str):
+        raise TypeError(f"Expected str, got {type(value).__name__}")
     encoded = value.encode("utf-8")
     return pack_varint(len(encoded)) + encoded
 
@@ -680,7 +732,16 @@ def pack_raw_bytes(value: bytes | bytearray | memoryview) -> bytes:
     -------
     bytes
         Varint-prefixed bytes.
+
+    Raises
+    ------
+    TypeError
+        If *value* is not ``bytes``, ``bytearray``, or ``memoryview``.
     """
+    if not isinstance(value, (bytes, bytearray, memoryview)):
+        raise TypeError(
+            f"Expected bytes, bytearray, or memoryview, got {type(value).__name__}"
+        )
     raw = value if isinstance(value, bytes) else bytes(value)
     return pack_varint(len(raw)) + raw
 
@@ -725,9 +786,15 @@ def pack_fixed_bytes(value: bytes | bytearray | memoryview, size: int) -> bytes:
 
     Raises
     ------
+    TypeError
+        If *value* is not ``bytes``, ``bytearray``, or ``memoryview``.
     ValueError
         If *value* exceeds *size* bytes.
     """
+    if not isinstance(value, (bytes, bytearray, memoryview)):
+        raise TypeError(
+            f"Expected bytes, bytearray, or memoryview, got {type(value).__name__}"
+        )
     raw = value if isinstance(value, bytes) else bytes(value)
     if len(raw) > size:
         raise ValueError(f"Data is {len(raw)} bytes, exceeds fixed size {size}")
@@ -817,8 +884,8 @@ def unpack_bitflags(
     Raises
     ------
     ValueError
-        If *names* has more than 8 items, contains duplicates, or the
-        buffer is truncated.
+        If *names* has more than 8 items, contains duplicates, or unused high bits are
+        non-zero.
     """
     if len(names) > 8:
         raise ValueError(f"unpack_bitflags supports up to 8 flags, got {len(names)}")
@@ -826,8 +893,389 @@ def unpack_bitflags(
         raise ValueError("Flag names must be unique")
     chunk, end = _slice_exact(data, offset, 1)
     byte = chunk[0]
+    if names and (byte >> len(names)):
+        raise ValueError(f"BitFlags byte contains non-zero unused bits: 0x{byte:02x}")
     result = {name: bool(byte & (1 << i)) for i, name in enumerate(names)}
     return result, end
+
+
+def pack_svarint(value: int) -> bytes:
+    """
+    Pack a 32-bit integer using ZigZag + LEB128 encoding.
+
+    Parameters
+    ----------
+    value : int
+        Signed integer in range -2,147,483,648 to 2,147,483,647.
+
+    Returns
+    -------
+    bytes
+        Encoded bytes (1-5 bytes).
+
+    Raises
+    ------
+    ValueError
+        If *value* is a ``bool``, not an ``int``, or outside 32-bit signed range.
+    """
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise ValueError(f"Expected int, got {type(value).__name__}")
+    if value < -0x80000000 or value > 0x7FFFFFFF:
+        raise ValueError("SVarInt value out of range -2,147,483,648 to 2,147,483,647")
+    zz = ((value << 1) ^ (value >> 31)) & 0xFFFFFFFF
+    return pack_varint(zz)
+
+
+def unpack_svarint(
+    data: bytes | bytearray | memoryview, offset: int = 0
+) -> tuple[int, int]:
+    """
+    Unpack a ZigZag + LEB128 signed 32-bit integer from *data* at *offset*.
+
+    Parameters
+    ----------
+    data : bytes | bytearray | memoryview
+        Source buffer.
+    offset : int, optional
+        Starting byte offset (default ``0``).
+
+    Returns
+    -------
+    tuple[int, int]
+        ``(value, new_offset)``.
+    """
+    zz, end = unpack_varint(data, offset)
+    return (zz >> 1) ^ -(zz & 1), end
+
+
+def pack_bits(value: int, width: int) -> bytes:
+    """
+    Pack an unsigned N-bit integer into ``ceil(width / 8)`` big-endian bytes.
+
+    Parameters
+    ----------
+    value : int
+        Unsigned integer in range 0 to 2**width - 1.
+    width : int
+        Bit width between 1 and 64 (inclusive).
+
+    Returns
+    -------
+    bytes
+        Big-endian packed bytes.
+
+    Raises
+    ------
+    TypeError
+        If *width* is not an ``int``.
+    ValueError
+        If *width* is outside range 1 to 64, or *value* is not an ``int`` or is out of
+        range for *width*.
+    """
+    if isinstance(width, bool) or not isinstance(width, int):
+        raise TypeError(f"width must be int, got {type(width).__name__}")
+    if not (1 <= width <= 64):
+        raise ValueError(f"width must be in range 1 to 64, got {width}")
+    max_val = (1 << width) - 1
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise ValueError(f"Expected int, got {type(value).__name__}")
+    if value < 0 or value > max_val:
+        raise ValueError(f"Value {value} out of range 0 to {max_val}")
+    return value.to_bytes((width + 7) // 8, "big")
+
+
+def unpack_bits(
+    data: bytes | bytearray | memoryview, width: int, offset: int = 0
+) -> tuple[int, int]:
+    """
+    Unpack an unsigned N-bit integer from *data* at *offset*.
+
+    Parameters
+    ----------
+    data : bytes | bytearray | memoryview
+        Source buffer.
+    width : int
+        Bit width between 1 and 64 (inclusive).
+    offset : int, optional
+        Starting byte offset (default ``0``).
+
+    Returns
+    -------
+    tuple[int, int]
+        ``(value, new_offset)``.
+
+    Raises
+    ------
+    TypeError
+        If *width* is not an ``int``.
+    ValueError
+        If *width* is outside range 1 to 64, data is truncated, or decoded value
+        exceeds 2**width - 1.
+    """
+    if isinstance(width, bool) or not isinstance(width, int):
+        raise TypeError(f"width must be int, got {type(width).__name__}")
+    if not (1 <= width <= 64):
+        raise ValueError(f"width must be in 1..64, got {width}")
+    nbytes = (width + 7) // 8
+    chunk, end = _slice_exact(data, offset, nbytes)
+    val = int.from_bytes(chunk, "big")
+    max_val = (1 << width) - 1
+    if val > max_val:
+        raise ValueError(f"Value {val} exceeds {width}-bit maximum {max_val}")
+    return val, end
+
+
+def _validate_bitstruct_layout(
+    layout: list[tuple[str, int]] | tuple[tuple[str, int], ...]
+) -> tuple[tuple[tuple[str, int], ...], int]:
+    """
+    Validate a ``BitStruct`` layout.
+
+    Parameters
+    ----------
+    layout : list[tuple[str, int]] | tuple[tuple[str, int], ...]
+        Sequence of ``(name, bit_width)`` pairs where *name* is a unique non-empty
+        string and *bit_width* is an ``int`` in range 1 to 32.
+
+    Returns
+    -------
+    tuple[tuple[tuple[str, int], ...], int]
+        ``(normalized_layout, total_bits)``.
+
+    Raises
+    ------
+    TypeError
+        If *layout* is empty, not a list/tuple, or any entry is not
+        ``(non_empty_str, int_bits)``.
+    ValueError
+        If field names are duplicated or any bit width is outside range 1 to 32.
+    """
+    if not isinstance(layout, (list, tuple)) or len(layout) == 0:
+        raise TypeError("layout must be a non-empty sequence of (name, width) tuples")
+    seen: set[str] = set()
+    total_bits = 0
+    items: list[tuple[str, int]] = []
+    for entry in layout:
+        if (
+            not isinstance(entry, tuple)
+            or len(entry) != 2
+            or not isinstance(entry[0], str)
+            or not entry[0]
+            or isinstance(entry[1], bool)
+            or not isinstance(entry[1], int)
+        ):
+            raise TypeError("Each layout entry must be (non_empty_str, int_bits)")
+        name, width = entry
+        if name in seen:
+            raise ValueError(f"Duplicate field name: {name!r}")
+        if not (1 <= width <= 32):
+            raise ValueError(
+                f"Field {name!r} width must be in range 1 to 32, got {width}"
+            )
+        seen.add(name)
+        total_bits += width
+        items.append((name, width))
+    return tuple(items), total_bits
+
+
+def pack_bitstruct(
+    values: dict[str, int],
+    layout: list[tuple[str, int]] | tuple[tuple[str, int], ...]
+) -> bytes:
+    """
+    Pack named unsigned bit-fields LSB-first into ``ceil(total_bits / 8)`` bytes.
+
+    Omitted fields default to 0.
+
+    Parameters
+    ----------
+    values : dict[str, int]
+        Mapping of field name to unsigned integer (``bool`` accepted for 1-bit fields).
+    layout : list[tuple[str, int]] | tuple[tuple[str, int], ...]
+        Sequence of ``(name, bit_width)`` pairs (widths in range 1 to 32).
+
+    Returns
+    -------
+    bytes
+        Little-endian packed bytes.
+
+    Raises
+    ------
+    TypeError
+        If *layout* or *values* has invalid types.
+    ValueError
+        If *layout* has duplicates or out-of-range widths, or *values* contains unknown
+        keys or out-of-range values.
+    """
+    items, total_bits = _validate_bitstruct_layout(layout)
+    if not isinstance(values, dict):
+        raise TypeError(f"values must be dict, got {type(values).__name__}")
+    layout_map = dict(items)
+    unknown = set(values.keys()) - set(layout_map.keys())
+    if unknown:
+        raise ValueError(f"Unknown BitStruct fields: {unknown}")
+    acc = 0
+    offset = 0
+    for name, width in items:
+        raw = values.get(name, 0)
+        if isinstance(raw, bool):
+            if width != 1:
+                raise ValueError(f"Field {name!r} expects int, got bool")
+        elif not isinstance(raw, int):
+            raise ValueError(f"Field {name!r} expects int, got {type(raw).__name__}")
+        iv = int(raw)
+        max_v = (1 << width) - 1
+        if iv < 0 or iv > max_v:
+            raise ValueError(f"Field {name!r} value {iv} out of range 0 to {max_v}")
+        acc |= iv << offset
+        offset += width
+    return acc.to_bytes((total_bits + 7) // 8, "little")
+
+
+def unpack_bitstruct(
+    data: bytes | bytearray | memoryview,
+    layout: list[tuple[str, int]] | tuple[tuple[str, int], ...],
+    offset: int = 0
+) -> tuple[dict[str, int], int]:
+    """
+    Unpack named bit-fields from *data* at *offset*.
+
+    Parameters
+    ----------
+    data : bytes | bytearray | memoryview
+        Source buffer.
+    layout : list[tuple[str, int]] | tuple[tuple[str, int], ...]
+        Sequence of ``(name, bit_width)`` pairs (widths in range 1 to 32).
+    offset : int, optional
+        Starting byte offset (default ``0``).
+
+    Returns
+    -------
+    tuple[dict[str, int], int]
+        ``(values_dict, new_offset)``.
+
+    Raises
+    ------
+    TypeError
+        If *layout* has invalid types.
+    ValueError
+        If *layout* is invalid, data is truncated, or unused high padding bits
+        are non-zero.
+    """
+    items, total_bits = _validate_bitstruct_layout(layout)
+    nbytes = (total_bits + 7) // 8
+    chunk, end = _slice_exact(data, offset, nbytes)
+    acc = int.from_bytes(chunk, "little")
+    if acc >> total_bits:
+        raise ValueError("BitStruct contains non-zero padding bits")
+    result: dict[str, int] = {}
+    bit_offset = 0
+    for name, width in items:
+        result[name] = (acc >> bit_offset) & ((1 << width) - 1)
+        bit_offset += width
+    return result, end
+
+
+def pack_uuid(value: uuid.UUID) -> bytes:
+    """
+    Pack a :class:`uuid.UUID` into 16 raw bytes.
+
+    Parameters
+    ----------
+    value : uuid.UUID
+        UUID instance to pack.
+
+    Returns
+    -------
+    bytes
+        16 raw bytes.
+
+    Raises
+    ------
+    TypeError
+        If *value* is not a :class:`uuid.UUID`.
+    """
+    if not isinstance(value, uuid.UUID):
+        raise TypeError(f"Expected UUID, got {type(value).__name__}")
+    return value.bytes
+
+
+def unpack_uuid(
+    data: bytes | bytearray | memoryview, offset: int = 0
+) -> tuple[uuid.UUID, int]:
+    """
+    Unpack a 16-byte :class:`uuid.UUID` from *data* at *offset*.
+
+    Parameters
+    ----------
+    data : bytes | bytearray | memoryview
+        Source buffer.
+    offset : int, optional
+        Starting byte offset (default ``0``).
+
+    Returns
+    -------
+    tuple[uuid.UUID, int]
+        ``(uuid_obj, new_offset)``.
+    """
+    chunk, end = _slice_exact(data, offset, 16)
+    return uuid.UUID(bytes=chunk), end
+
+
+def pack_timestamp32(value: datetime) -> bytes:
+    """
+    Pack a timezone-aware :class:`datetime.datetime` as a 4-byte unsigned UTC epoch.
+
+    Parameters
+    ----------
+    value : datetime.datetime
+        Timezone-aware datetime whose epoch falls in range 0 to 4,294,967,295.
+
+    Returns
+    -------
+    bytes
+        4 big-endian bytes.
+    
+    Raises
+    ------
+    TypeError
+        If *value* is not a :class:`datetime.datetime`.
+    ValueError
+        If *value* is naive or its epoch falls outside range 0 to 4,294,967,295.
+    """
+    if not isinstance(value, datetime):
+        raise TypeError(f"Expected datetime, got {type(value).__name__}")
+    if value.tzinfo is None or value.utcoffset() is None:
+        raise ValueError("Timestamp32 requires a timezone-aware datetime")
+    raw_ts = value.timestamp()
+    if raw_ts < 0 or raw_ts > 0xFFFFFFFF:
+        raise ValueError(
+            f"Timestamp32 epoch {raw_ts} out of range 0 to 4,294,967,295"
+        )
+    return struct.pack("!I", int(raw_ts))
+
+
+def unpack_timestamp32(
+    data: bytes | bytearray | memoryview, offset: int = 0
+) -> tuple[datetime, int]:
+    """
+    Unpack a 4-byte unsigned UTC epoch timestamp into a :class:`datetime.datetime`.
+
+    Parameters
+    ----------
+    data : bytes | bytearray | memoryview
+        Source buffer.
+    offset : int, optional
+        Starting byte offset (default ``0``).
+
+    Returns
+    -------
+    tuple[datetime.datetime, int]
+        ``(utc_datetime, new_offset)`` with whole-second precision.
+    """
+    chunk, end = _slice_exact(data, offset, 4)
+    (ts,) = struct.unpack("!I", chunk)
+    return datetime.fromtimestamp(ts, tz=timezone.utc), end
 
 
 def pack_many(*items: tuple) -> bytes:
