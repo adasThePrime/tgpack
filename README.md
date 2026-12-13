@@ -724,7 +724,7 @@ match router.unpack(callback_query.data):
 
 ### Forward Compatibility
 
-By design, `unpack()` and `unpack_bytes()` ignore any trailing bytes beyond the last declared field. This ensures backward compatibility, allowing trailing fields to be added, removed, or reordered without breaking buttons already present in users' chat histories. Extra bytes are simply ignored and are never read, decoded, or stored.
+By design, `unpack()` and `unpack_bytes()` ignore any trailing bytes beyond the last declared field. This ensures backward compatibility, allowing trailing fields to be added or removed without breaking buttons already present in users' chat histories. Extra bytes are simply ignored and are never read, decoded, or stored.
 
 ```python
 # Schema before adding (or after removing) a trailing field:
