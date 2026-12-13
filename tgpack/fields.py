@@ -178,8 +178,6 @@ class FieldInfo:
         The field type instance.
     default : Any
         Default value or :data:`MISSING`.
-    has_default : bool
-        Whether a default value was provided.
     validators : list[callable]
         Extra validators to run after type-level validation.
     """
