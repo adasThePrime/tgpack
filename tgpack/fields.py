@@ -747,8 +747,18 @@ class Bool(Field):
         -------
         bool
             The deserialized boolean value.
+
+        Raises
+        ------
+        UnpackError
+            If the byte is not ``0x00`` or ``0x01``.
         """
-        return bool(reader.read_byte())
+        byte = reader.read_byte()
+        if byte not in (0, 1):
+            raise UnpackError(
+                f"Invalid Bool byte: 0x{byte:02x} (expected 0x00 or 0x01)"
+            )
+        return byte == 1
 
 
 class _FloatField(Field):
@@ -865,7 +875,7 @@ class Str(Field):
     _max_bytes: int | None = None
 
     @classmethod
-    @functools.lru_cache(maxsize=256)
+    @functools.lru_cache(maxsize=256, typed=True)
     def __class_getitem__(cls, max_bytes: int) -> type[Str]:
         """
         Create a size-constrained ``Str`` variant.
@@ -1015,7 +1025,7 @@ class FixedStr(Field):
     _requires_params: bool = True
 
     @classmethod
-    @functools.lru_cache(maxsize=256)
+    @functools.lru_cache(maxsize=256, typed=True)
     def __class_getitem__(cls, size: int) -> type[FixedStr]:
         """
         Create a fixed-width string field type.
@@ -1191,7 +1201,7 @@ class FixedBytes(Field):
     _requires_params: bool = True
 
     @classmethod
-    @functools.lru_cache(maxsize=256)
+    @functools.lru_cache(maxsize=256, typed=True)
     def __class_getitem__(cls, size: int) -> type[FixedBytes]:
         """
         Create a fixed-width bytes field type.
@@ -1386,7 +1396,7 @@ class Enum8(Field):
     _requires_params: bool = True
 
     @classmethod
-    @functools.lru_cache(maxsize=256)
+    @functools.lru_cache(maxsize=256, typed=True)
     def __class_getitem__(cls, enum_cls: type[IntEnum]) -> type[_EnumField]:
         """
         Create an 8-bit enum field type.
@@ -1444,7 +1454,7 @@ class Enum16(Field):
     _requires_params: bool = True
 
     @classmethod
-    @functools.lru_cache(maxsize=256)
+    @functools.lru_cache(maxsize=256, typed=True)
     def __class_getitem__(cls, enum_cls: type[IntEnum]) -> type[_EnumField]:
         """
         Create a 16-bit enum field type.
@@ -1501,7 +1511,7 @@ class Maybe(Field):
     _requires_params: bool = True
 
     @classmethod
-    @functools.lru_cache(maxsize=256)
+    @functools.lru_cache(maxsize=256, typed=True)
     def __class_getitem__(cls, inner: type[Field]) -> type[Maybe]:
         """
         Create an optional wrapper for *inner*.
@@ -1527,13 +1537,17 @@ class Maybe(Field):
             raise TypeError(
                 f"Maybe[...] inner field {inner.__name__} must be parameterized"
             )
+        if issubclass(inner, Maybe):
+            raise TypeError(
+                "Maybe[Maybe[...]] is not supported; nested None is ambiguous"
+            )
         inner_inst = inner()
         ns: dict[str, Any] = {
             "_inner_cls": inner,
             "_inner": inner_inst,
             "_requires_params": False,
             "min_size": 1,
-            "max_size": 1 + inner_inst.max_size,
+            "max_size": 1 + inner_inst.max_size
         }
         return type(f"Maybe[{inner.__name__}]", (cls,), ns)
 
@@ -1615,7 +1629,7 @@ class BitFlags(Field):
     _requires_params: bool = True
 
     @classmethod
-    @functools.lru_cache(maxsize=256)
+    @functools.lru_cache(maxsize=256, typed=True)
     def __class_getitem__(cls, names: str | tuple[str, ...]) -> type[BitFlags]:
         """
         Create a BitFlags type with named flags.
@@ -1652,7 +1666,7 @@ class BitFlags(Field):
             "_flag_names": names,
             "_requires_params": False,
             "min_size": 1,
-            "max_size": 1,
+            "max_size": 1
         }
         label = ", ".join(f'"{n}"' for n in names)
         return type(f"BitFlags[{label}]", (cls,), ns)
@@ -1725,8 +1739,17 @@ class BitFlags(Field):
         -------
         dict[str, bool]
             Flag name -> boolean mapping.
+
+        Raises
+        ------
+        UnpackError
+            If unused high bits are non-zero
         """
         byte = reader.read_byte()
+        if self._flag_names and (byte >> len(self._flag_names)):
+            raise UnpackError(
+                f"{type(self).__name__} contains non-zero unused bits: 0x{byte:02x}"
+            )
         return {name: bool(byte & (1 << i)) for i, name in enumerate(self._flag_names)}
 
 
@@ -1742,7 +1765,7 @@ class Bits(Field):
     _requires_params: bool = True
 
     @classmethod
-    @functools.lru_cache(maxsize=64)
+    @functools.lru_cache(maxsize=64, typed=True)
     def __class_getitem__(cls, width: int) -> type[Bits]:
         """
         Create a ``Bits`` type with the given bit width.
@@ -1858,6 +1881,34 @@ class BitStruct(Field):
 
     @classmethod
     @functools.lru_cache(maxsize=256)
+    def _build_type(cls, items: tuple[tuple[str, int], ...]) -> type[BitStruct]:
+        """
+        Construct and cache a configured ``BitStruct`` subclass.
+
+        Parameters
+        ----------
+        items : tuple[tuple[str, int], ...]
+            Validated ``(name, bit_width)`` layout pairs.
+
+        Returns
+        -------
+        type[BitStruct]
+            A new ``BitStruct`` subclass configured with *items*.
+        """
+        total_bits = sum(w for _, w in items)
+        nbytes = (total_bits + 7) // 8
+        label = ", ".join(f'("{n}", {w})' for n, w in items)
+        ns: dict[str, Any] = {
+            "_layout": items,
+            "_total_bits": total_bits,
+            "_requires_params": False,
+            "min_size": nbytes,
+            "max_size": nbytes
+        }
+        return type(f"BitStruct[{label}]", (cls,), ns)
+
+
+    @classmethod
     def __class_getitem__(
         cls, spec: tuple[str, int] | tuple[tuple[str, int], ...]
     ) -> type[BitStruct]:
@@ -1898,7 +1949,6 @@ class BitStruct(Field):
             )
 
         seen: set[str] = set()
-        total_bits = 0
         for item in items:
             if (
                 not isinstance(item, tuple)
@@ -1920,18 +1970,8 @@ class BitStruct(Field):
                     f"got {width}"
                 )
             seen.add(name)
-            total_bits += width
 
-        nbytes = (total_bits + 7) // 8
-        label = ", ".join(f'("{n}", {w})' for n, w in items)
-        ns: dict[str, Any] = {
-            "_layout": items,
-            "_total_bits": total_bits,
-            "_requires_params": False,
-            "min_size": nbytes,
-            "max_size": nbytes
-        }
-        return type(f"BitStruct[{label}]", (cls,), ns)
+        return cls._build_type(items)
 
 
     def validate(self, value: Any) -> None:
@@ -2203,7 +2243,13 @@ def _ge_validator(limit: int | float) -> Callable[[Any], None]:
     """
 
     def _check(value: Any) -> None:
-        if not (value >= limit):
+        try:
+            ok = value >= limit
+        except Exception as exc:
+            raise ValidationError(
+                f"Value {value!r} cannot be compared to minimum {limit!r}"
+            ) from exc
+        if not ok:
             raise ValidationError(f"Value {value} is less than minimum {limit}")
 
     _check.__qualname__ = f"ge({limit})"
@@ -2226,7 +2272,13 @@ def _le_validator(limit: int | float) -> Callable[[Any], None]:
     """
 
     def _check(value: Any) -> None:
-        if not (value <= limit):
+        try:
+            ok = value <= limit
+        except Exception as exc:
+            raise ValidationError(
+                f"Value {value!r} cannot be compared to maximum {limit!r}"
+            ) from exc
+        if not ok:
             raise ValidationError(f"Value {value} exceeds maximum {limit}")
 
     _check.__qualname__ = f"le({limit})"
@@ -2249,7 +2301,13 @@ def _gt_validator(limit: int | float) -> Callable[[Any], None]:
     """
 
     def _check(value: Any) -> None:
-        if not (value > limit):
+        try:
+            ok = value > limit
+        except Exception as exc:
+            raise ValidationError(
+                f"Value {value!r} cannot be compared to {limit!r}"
+            ) from exc
+        if not ok:
             raise ValidationError(f"Value {value} must be greater than {limit}")
 
     _check.__qualname__ = f"gt({limit})"
@@ -2272,7 +2330,13 @@ def _lt_validator(limit: int | float) -> Callable[[Any], None]:
     """
 
     def _check(value: Any) -> None:
-        if not (value < limit):
+        try:
+            ok = value < limit
+        except Exception as exc:
+            raise ValidationError(
+                f"Value {value!r} cannot be compared to {limit!r}"
+            ) from exc
+        if not ok:
             raise ValidationError(f"Value {value} must be less than {limit}")
 
     _check.__qualname__ = f"lt({limit})"

@@ -40,8 +40,8 @@ from .exceptions import (PackError, PrefixConflictError, SchemaError,
 from .fields import (MISSING, UUID, BitFlags, Bits, BitStruct, Bool, Enum8,
                      Enum16, Field, FieldInfo, FieldSpec, FixedBytes, FixedStr,
                      Float16, Float32, Int8, Int16, Int32, Int64, Maybe,
-                     RawBytes, Str, SVarInt, Timestamp32, UInt8, UInt16, UInt32,
-                     UInt64, VarInt, custom_type, field)
+                     RawBytes, Str, SVarInt, Timestamp32, UInt8, UInt16,
+                     UInt32, UInt64, VarInt, custom_type, field)
 from .registry import CallbackRouter
 from .schema import CallbackData
 
