@@ -6,8 +6,9 @@
 > The full API reference and module documentation are available in the [GitHub Wiki](https://github.com/adasThePrime/tgpack/wiki).
 
 ```python
-from tgpack import CallbackData, UInt32, Enum8
 from enum import IntEnum
+
+from tgpack import CallbackData, UInt32, Enum8
 
 
 class Action(IntEnum):
@@ -207,6 +208,7 @@ handle_callback(like_data)
 | `Int32` | 4 B | Signed 32 bit integer |
 | `Int64` | 8 B | Signed 64 bit integer |
 | `VarInt` | 1 to 5 B | Variable length unsigned integer (LEB128) |
+| `SVarInt` | 1 to 5 B | Variable length signed integer (ZigZag + LEB128) |
 | `Bool` | 1 B | Boolean flag |
 | `Float16` | 2 B | Half precision float |
 | `Float32` | 4 B | Single precision float |
@@ -218,6 +220,10 @@ handle_callback(like_data)
 | `Enum16[E]` | 2 B | IntEnum stored as 16 bit integer |
 | `Maybe[T]` | 1 to (1+T) B | Optional field, None or a value |
 | `BitFlags["a","b"]` | 1 B | Up to 8 named boolean flags in one byte |
+| `Bits[n]` | ceil(n/8) B | Unsigned N-bit integer (1 to 64 bits) |
+| `BitStruct[...]` | ceil(bits/8) B | Multiple named bit-fields packed into minimal bytes |
+| `UUID` | 16 B | 128-bit `uuid.UUID` stored as 16 raw bytes |
+| `Timestamp32` | 4 B | Unsigned 32-bit UTC epoch `datetime` (1970–2106) |
 
 **Choosing the right integer type:**
 
@@ -226,9 +232,12 @@ class Compact(CallbackData, prefix=1):
     # Use the smallest type that fits your range
     page: UInt8        # 0 to 255 (most pagination)
     item_count: UInt16 # 0 to 65535
-    user_id: UInt32    # 0 to 4 billion (Telegram user IDs)
+    post_id: UInt32    # 0 to 4 billion
+    user_id: UInt64    # 0 to 18.4 quintillion
     score: Int8        # -128 to 127 (signed)
     counter: VarInt    # 1 byte if under 128, grows as needed
+    delta: SVarInt     # 1 byte for -64 to 63 (ZigZag signed)
+    cfg: BitStruct[("mode", 3), ("active", 1), ("level", 4)]  # 1 byte total
 ```
 
 ## Validation with `field()`
@@ -236,7 +245,7 @@ class Compact(CallbackData, prefix=1):
 Add constraints and validators to any field:
 
 >[!NOTE]
-> **v1.1.0:** `field()` constraints are enforced on both construction and unpacking.
+> **v1.1.0+:** `field()` constraints are enforced on both construction and unpacking.
 
 ```python
 from tgpack import CallbackData, Str, UInt8, field
@@ -508,8 +517,10 @@ Create a fixed size field type from just encode/decode functions:
 
 ```python
 import struct
+from datetime import datetime, timezone
 
-from tgpack import CallbackData, UInt8, ValidationError, custom_type
+from tgpack import (CallbackData, Timestamp32, UInt8, ValidationError,
+                    custom_type)
 
 # 3 byte RGB color
 
@@ -527,15 +538,6 @@ RGB = custom_type(
     check=check_rgb
 )
 
-# 4 byte Unix timestamp
-
-Timestamp = custom_type(
-    "Timestamp",
-    encode=lambda v: struct.pack("!I", int(v)),
-    decode=lambda b: struct.unpack("!I", b)[0],
-    size=4
-)
-
 # 2 byte latitude/longitude (low precision)
 
 GeoCoord = custom_type(
@@ -549,14 +551,14 @@ GeoCoord = custom_type(
 
 class Event(CallbackData, prefix=20):
     color: RGB # pyright: ignore[reportInvalidTypeForm]
-    when: Timestamp # pyright: ignore[reportInvalidTypeForm]
+    when: Timestamp32
     kind: UInt8
 
 class Location(CallbackData, prefix=21):
     lat: GeoCoord # pyright: ignore[reportInvalidTypeForm]
     lon: GeoCoord # pyright: ignore[reportInvalidTypeForm]
 
-e = Event(color=(255, 128, 0), when=1700000000, kind=1)
+e = Event(color=(255, 128, 0), when=datetime(2026, 12, 12, tzinfo=timezone.utc), kind=1)
 data = e.pack()
 e2 = Event.unpack(data)
 print(e2.color) # (255, 128, 0)
@@ -839,7 +841,7 @@ raw_hex = decode_hex(hex_str)    # b'\x01\x00*\x01'
 ```
 
 >[!NOTE]
-> **v1.1.0**: `BINARY_CAPACITY` is deprecated. Use `binary_capacity()` instead, which reflects the active or specified encoding.
+> **v1.1.0+**: `BINARY_CAPACITY` is deprecated. Use `binary_capacity()` instead, which reflects the active or specified encoding.
 
 ## Security
 
