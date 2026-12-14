@@ -56,26 +56,25 @@ Requires Python 3.10 or later. No runtime dependencies.
 ## Table of Contents
 
 - [Quick Start](#quick-start)
-- [Real World Telegram Bot Example](#real-world-telegram-bot-example)
+- [Bot Example](#bot-example)
 - [Field Types](#field-types)
-- [Validation with `field()`](#validation-with-field)
+- [Validation](#validation)
   - [Constraint shortcuts](#constraint-shortcuts)
   - [Built in validators](#built-in-validators)
-  - [Internationalized URLs and Emails (IDN and Punycode)](#internationalized-urls-and-emails-idn-and-punycode)
-  - [Path Safety Validators](#path-safety-validators)
+  - [IDN and Punycode](#idn-and-punycode)
+  - [Path Safety](#path-safety)
   - [Regex Validators](#regex-validators)
 - [Custom Field Types](#custom-field-types)
-  - [Using `custom_type()` for simple cases](#using-custom_type-for-simple-cases)
-  - [Subclassing `Field` for full control](#subclassing-field-for-full-control)
+  - [Using `custom_type()`](#using-custom_type)
+  - [Subclassing `Field`](#subclassing-field)
 - [Callback Routing](#callback-routing)
-- [Pattern Matching Dispatch](#pattern-matching-dispatch)
+- [Pattern Matching](#pattern-matching)
 - [Schema Inheritance](#schema-inheritance)
 - [Schema Versioning](#schema-versioning)
 - [Schema Compatibility](#schema-compatibility)
-  - [Adding or removing trailing fields](#adding-or-removing-trailing-fields)
+  - [Trailing fields](#trailing-fields)
   - [Unknown enum values](#unknown-enum-values)
-  - [Do not repurpose a field while keeping its type](#do-not-repurpose-a-field-while-keeping-its-type)
-  - [Compatibility guidelines](#compatibility-guidelines)
+  - [Changed fields](#changed-fields)
 - [Inspection and Debugging](#inspection-and-debugging)
 - [Low Level API](#low-level-api)
 - [Encodings](#encodings)
@@ -106,7 +105,7 @@ raw = SettingsToggle(setting_id=5, enabled=False).pack_bytes()
 s2 = SettingsToggle.unpack(raw) # also works
 ```
 
-## Real World Telegram Bot Example
+## Bot Example
 
 A complete example showing how tgpack fits into a real Telegram bot (works with python-telegram-bot, aiogram, pyrogram, telethon, etc.):
 
@@ -253,7 +252,7 @@ class Compact(CallbackData, prefix=1):
     cfg: BitStruct[("mode", 3), ("active", 1), ("level", 4)] # 1 byte total
 ```
 
-## Validation with `field()`
+## Validation
 
 Add constraints and validators to any field:
 
@@ -361,7 +360,7 @@ class Strict(CallbackData, prefix=11):
     code: Str = field(check=[V.length(min_len=2, max_len=5), V.matches(r'^[A-Z]+$')])
 ```
 
-### Internationalized URLs and Emails (IDN and Punycode)
+### IDN and Punycode
 
 `V.url` and `V.email` validate hostnames and domains, supporting both Unicode internationalized domains and ASCII Punycode (`xn--...`). Both also provide `.normalize()` to convert between Punycode and Unicode.
 
@@ -398,7 +397,7 @@ ascii_url("https://münchen.de") # ValidationError
 ascii_email("user@münchen.de")  # ValidationError
 ```
 
-### Path Safety Validators
+### Path Safety
 
 Three validators prevent path traversal attacks, null byte injection and unsafe directory references. These are especially useful when callback data contains file paths or identifiers that might be used in filesystem operations.
 
@@ -524,7 +523,7 @@ rv_ci("HELLO") # OK
 
 ## Custom Field Types
 
-### Using `custom_type()` for simple cases
+### Using `custom_type()`
 
 Create a fixed size field type from just encode/decode functions:
 
@@ -583,7 +582,7 @@ loc2 = Location.unpack(data2)
 print(f"{loc2.lat}, {loc2.lon}") # 40.71, -74.01
 ```
 
-### Subclassing `Field` for full control
+### Subclassing `Field`
 
 For variable size types or complex logic, subclass `Field` directly:
 
@@ -662,7 +661,7 @@ if result is None:
     print("Unknown or corrupted callback data")
 ```
 
-## Pattern Matching Dispatch
+## Pattern Matching
 
 Combine routing with Python 3.10+ `match/case` for clean handler dispatch:
 
@@ -739,15 +738,13 @@ match router.unpack(callback_query.data):
 
 Callback data can remain in users' chat histories long after a bot has been updated. Schema compatibility helps newer and older versions of your bot handle these callbacks safely when a schema evolves.
 
-### Adding or removing trailing fields
+### Trailing fields
 
 By design, `unpack()` and `unpack_bytes()` ignore trailing bytes beyond the last field declared by the schema. Extra bytes are not read, decoded, or stored.
 
 This allows an older schema to read the fields it knows when a newer schema appends data. A newer schema can also read an older payload when the added trailing field has a default value.
 
 ```python
-from tgpack import Bool, CallbackData, UInt8, UInt16
-
 # Original schema
 class Poll(CallbackData, prefix=1):
     poll_id: UInt16
@@ -804,23 +801,20 @@ A newer release might add `ARCHIVE = 3`. If the older release receives that valu
 Handle known actions explicitly and provide a fallback for unknown values:
 
 ```python
-def handle_file_callback(callback):
-    action = callback.action
-
-    if action == FileAction.DOWNLOAD:
-        download_file(callback.file_id)
-
-    elif action == FileAction.DELETE:
-        delete_file(callback.file_id)
-
-    elif isinstance(action, FileAction):
-        # A known enum member that this handler does not act on.
-        show_unsupported_action()
-
-    else:
-        # An unknown value introduced by another schema version.
-        log_unknown_action(action)
-        show_outdated_button_message()
+class FileAction(IntEnum):
+    DOWNLOAD = 1
+    DELETE = 2
+ 
+# inside your handler
+action = callback.action
+if action == FileAction.DOWNLOAD:
+    download_file(callback.file_id)
+elif action == FileAction.DELETE:
+    delete_file(callback.file_id)
+elif isinstance(action, FileAction):
+    show_unsupported_action()
+else:
+    show_outdated_button_message()
 ```
 
 The fallback is important. Avoid treating every value that is not `DELETE` as `DOWNLOAD`, for example. An unknown value must not accidentally trigger a different operation.
@@ -830,6 +824,7 @@ If you want strict enum validation instead of accepting unknown values, attach a
 ```python
 from tgpack import field
 from tgpack import validators as V
+ 
 
 class StrictFileCallback(CallbackData, prefix=11):
     file_id: UInt32
@@ -838,49 +833,48 @@ class StrictFileCallback(CallbackData, prefix=11):
 
 With this validator, values that are not members of `FileAction` are rejected during validation.
 
-### Do not repurpose a field while keeping its type
+### Changed fields
 
-A schema can remain byte-compatible while becoming **semantically incompatible**.
+A schema change can be **incompatible** even when old payloads still unpack without errors.
 
-For example, suppose an older release defines:
+#### Changed meaning
+
+Suppose an older release defines:
 
 ```python
 class ItemCallback(CallbackData, prefix=20):
-    item_id: UInt32
+    item_id: UInt64
 ```
 
 A later release changes the meaning of that field but keeps the same binary type:
 
 ```python
 class ItemCallback(CallbackData, prefix=20):
-    user_id: UInt32
+    user_id: UInt64
 ```
 
-Both fields are encoded as a four-byte unsigned integer. The old payload will therefore still unpack successfully, but the new code will interpret the old `item_id` as a `user_id`.
+Both fields are encoded as an eight-byte unsigned integer. The old payload will therefore still unpack successfully, but the new code will interpret the old `item_id` as a `user_id`.
 
-tgpack cannot detect this kind of meaning change from the binary representation alone. This can cause incorrect behavior, and it is especially risky if the value is used for permissions, ownership checks, payments, or other sensitive operations.
+#### Changed type
 
-**Recommended mitigations:**
+The payload stores no type information, so old bytes are decoded using whatever type the current schema declares.
 
-1. **Prefer a new prefix for a changed meaning.** Define a new schema and keep the old schema registered while old buttons may still be used. This makes the distinction explicit and follows the schema-versioning approach above.
-2. **Use a distinct wire representation when appropriate.** Changing the field type can make incompatible payloads fail to decode or validate, rather than silently being interpreted as the new meaning. Do not rely on a type annotation alone: choose a representation whose encoded layout or validation actually distinguishes the new value.
-3. **Create a dedicated field type for domain-specific values.** For example, use separate custom field types for `ItemId` and `UserId` when they need different encoding or validation rules. A custom type only helps distinguish the formats if its wire representation or checks make that distinction; two aliases that encode identically do not protect against old payloads.
-4. **Keep authorization checks outside serialization.** Regardless of the field type, verify that the Telegram user is allowed to act on the referenced resource.
 
-For a breaking change, a new prefix is generally the clearest and safest option. A different field type can be useful as an additional guard, but it is not a substitute for versioning when the meaning of a field changes.
+Suppose an older release defines:
 
-### Compatibility guidelines
+```python
+class PostCallback(CallbackData, prefix=21):
+    post_id: UInt32
+```
 
-| Schema change | Expected behavior / recommendation |
-|---|---|
-| Append a field with a default | New schema can read older payloads using the default. |
-| Append extra bytes | Older schema ignores bytes after its last declared field. |
-| Add an enum member | Older versions receive an unknown value as a plain `int`; handle it explicitly. |
-| Remove or rename a field | Do not assume compatibility; consider the resulting layout and meaning. |
-| Reuse a field for a different meaning with the same type | Dangerous: old payloads may decode successfully but mean something different. Use a new prefix or a genuinely distinct representation. |
-| Change the type or order of an existing field | Treat as a breaking change unless compatibility has been deliberately verified. |
+A later release narrows the field:
 
-Schema compatibility helps old and new callbacks coexist, but it does not authenticate callback data or authorize an operation. Always validate the action and check the Telegram user's permissions in your application.
+```python
+class PostCallback(CallbackData, prefix=21):
+    post_id: UInt16
+```
+
+An old button with `post_id=123456` is stored as the four bytes `00 01 e2 40`. The new schema reads only the first two, ignores the rest as trailing bytes, and returns `post_id=1`. No error is raised, and the bot may act on the wrong post.
 
 ## Inspection and Debugging
 
