@@ -58,16 +58,29 @@ Requires Python 3.10 or later. No runtime dependencies.
 - [Quick Start](#quick-start)
 - [Real World Telegram Bot Example](#real-world-telegram-bot-example)
 - [Field Types](#field-types)
-- [Validation](#validation-with-field)
+- [Validation with `field()`](#validation-with-field)
+  - [Constraint shortcuts](#constraint-shortcuts)
+  - [Built in validators](#built-in-validators)
+  - [Internationalized URLs and Emails (IDN and Punycode)](#internationalized-urls-and-emails-idn-and-punycode)
+  - [Path Safety Validators](#path-safety-validators)
+  - [Regex Validators](#regex-validators)
 - [Custom Field Types](#custom-field-types)
+  - [Using `custom_type()` for simple cases](#using-custom_type-for-simple-cases)
+  - [Subclassing `Field` for full control](#subclassing-field-for-full-control)
 - [Callback Routing](#callback-routing)
 - [Pattern Matching Dispatch](#pattern-matching-dispatch)
 - [Schema Inheritance](#schema-inheritance)
 - [Schema Versioning](#schema-versioning)
+- [Schema Compatibility](#schema-compatibility)
+  - [Adding or removing trailing fields](#adding-or-removing-trailing-fields)
+  - [Unknown enum values](#unknown-enum-values)
+  - [Do not repurpose a field while keeping its type](#do-not-repurpose-a-field-while-keeping-its-type)
+  - [Compatibility guidelines](#compatibility-guidelines)
 - [Inspection and Debugging](#inspection-and-debugging)
 - [Low Level API](#low-level-api)
 - [Encodings](#encodings)
 - [Security](#security)
+- [License](#license)
 
 ## Quick Start
 
@@ -237,7 +250,7 @@ class Compact(CallbackData, prefix=1):
     score: Int8        # -128 to 127 (signed)
     counter: VarInt    # 1 byte if under 128, grows as needed
     delta: SVarInt     # 1 byte for -64 to 63 (ZigZag signed)
-    cfg: BitStruct[("mode", 3), ("active", 1), ("level", 4)]  # 1 byte total
+    cfg: BitStruct[("mode", 3), ("active", 1), ("level", 4)] # 1 byte total
 ```
 
 ## Validation with `field()`
@@ -722,32 +735,152 @@ match router.unpack(callback_query.data):
 
 *(For purely additive changes, such as appending new fields with default values to an existing schema, older payloads can still be unpacked successfully, with the new fields populated using their default values.)*
 
-### Forward Compatibility
+## Schema Compatibility
 
-By design, `unpack()` and `unpack_bytes()` ignore any trailing bytes beyond the last declared field. This ensures backward compatibility, allowing trailing fields to be added or removed without breaking buttons already present in users' chat histories. Extra bytes are simply ignored and are never read, decoded, or stored.
+Callback data can remain in users' chat histories long after a bot has been updated. Schema compatibility helps newer and older versions of your bot handle these callbacks safely when a schema evolves.
+
+### Adding or removing trailing fields
+
+By design, `unpack()` and `unpack_bytes()` ignore trailing bytes beyond the last field declared by the schema. Extra bytes are not read, decoded, or stored.
+
+This allows an older schema to read the fields it knows when a newer schema appends data. A newer schema can also read an older payload when the added trailing field has a default value.
 
 ```python
-# Schema before adding (or after removing) a trailing field:
+from tgpack import Bool, CallbackData, UInt8, UInt16
+
+# Original schema
 class Poll(CallbackData, prefix=1):
     poll_id: UInt16
     option: UInt8
 
-# Schema with an extra trailing optional field:
+# New schema: an optional field is appended
 class PollNew(CallbackData, prefix=1):
     poll_id: UInt16
     option: UInt8
     anonymous: Bool = False
 
-payload = PollNew(poll_id=42, option=1, anonymous=True).pack()
+new_payload = PollNew(
+    poll_id=42,
+    option=1,
+    anonymous=True,
+).pack()
 
-# Unpacks known fields cleanly (trailing byte ignored):
-Poll.unpack(payload) # Poll(poll_id=42, option=1)
+# The old schema reads its known fields and ignores the trailing byte.
+old_result = Poll.unpack(new_payload)
+print(old_result)
+# Poll(poll_id=42, option=1)
 
-# Unpacks older payloads using the default value:
-PollNew.unpack(Poll(poll_id=42, option=1).pack())  # PollNew(poll_id=42, option=1, anonymous=False)
+# The new schema reads an old payload and supplies the field default.
+old_payload = Poll(poll_id=42, option=1).pack()
+new_result = PollNew.unpack(old_payload)
+print(new_result)
+# PollNew(poll_id=42, option=1, anonymous=False)
 ```
 
-Similarly, `Enum8` and `Enum16` intentionally return unknown enum values as plain `int` instead of raising, so you can freely add or remove enum members without crashing on older buttons. If you want strict enforcement, pair the field with `field(check=V.one_of(*MyEnum))` or `field(validator=lambda v: isinstance(v, MyEnum))`.
+This behavior is intended for **trailing, additive changes**. It does not make arbitrary changes to a schema compatible.
+
+### Unknown enum values
+
+`Enum8` and `Enum16` return an unknown value as a plain `int` rather than raising an exception. This lets an older bot unpack callback data containing an enum member introduced by a newer version.
+
+For example, an older release may know only `DOWNLOAD` and `DELETE`:
+
+```python
+from enum import IntEnum
+
+from tgpack import CallbackData, Enum8, UInt32
+
+class FileAction(IntEnum):
+    DOWNLOAD = 1
+    DELETE = 2
+
+class FileCallback(CallbackData, prefix=10):
+    file_id: UInt32
+    action: Enum8[FileAction]
+```
+
+A newer release might add `ARCHIVE = 3`. If the older release receives that value, `unpack()` returns `3` as a regular `int`, because `ARCHIVE` is not present in its version of `FileAction`.
+
+Handle known actions explicitly and provide a fallback for unknown values:
+
+```python
+def handle_file_callback(callback):
+    action = callback.action
+
+    if action == FileAction.DOWNLOAD:
+        download_file(callback.file_id)
+
+    elif action == FileAction.DELETE:
+        delete_file(callback.file_id)
+
+    elif isinstance(action, FileAction):
+        # A known enum member that this handler does not act on.
+        show_unsupported_action()
+
+    else:
+        # An unknown value introduced by another schema version.
+        log_unknown_action(action)
+        show_outdated_button_message()
+```
+
+The fallback is important. Avoid treating every value that is not `DELETE` as `DOWNLOAD`, for example. An unknown value must not accidentally trigger a different operation.
+
+If you want strict enum validation instead of accepting unknown values, attach a validator:
+
+```python
+from tgpack import field
+from tgpack import validators as V
+
+class StrictFileCallback(CallbackData, prefix=11):
+    file_id: UInt32
+    action: Enum8[FileAction] = field(check=V.one_of(*FileAction))
+```
+
+With this validator, values that are not members of `FileAction` are rejected during validation.
+
+### Do not repurpose a field while keeping its type
+
+A schema can remain byte-compatible while becoming **semantically incompatible**.
+
+For example, suppose an older release defines:
+
+```python
+class ItemCallback(CallbackData, prefix=20):
+    item_id: UInt32
+```
+
+A later release changes the meaning of that field but keeps the same binary type:
+
+```python
+class ItemCallback(CallbackData, prefix=20):
+    user_id: UInt32
+```
+
+Both fields are encoded as a four-byte unsigned integer. The old payload will therefore still unpack successfully, but the new code will interpret the old `item_id` as a `user_id`.
+
+tgpack cannot detect this kind of meaning change from the binary representation alone. This can cause incorrect behavior, and it is especially risky if the value is used for permissions, ownership checks, payments, or other sensitive operations.
+
+**Recommended mitigations:**
+
+1. **Prefer a new prefix for a changed meaning.** Define a new schema and keep the old schema registered while old buttons may still be used. This makes the distinction explicit and follows the schema-versioning approach above.
+2. **Use a distinct wire representation when appropriate.** Changing the field type can make incompatible payloads fail to decode or validate, rather than silently being interpreted as the new meaning. Do not rely on a type annotation alone: choose a representation whose encoded layout or validation actually distinguishes the new value.
+3. **Create a dedicated field type for domain-specific values.** For example, use separate custom field types for `ItemId` and `UserId` when they need different encoding or validation rules. A custom type only helps distinguish the formats if its wire representation or checks make that distinction; two aliases that encode identically do not protect against old payloads.
+4. **Keep authorization checks outside serialization.** Regardless of the field type, verify that the Telegram user is allowed to act on the referenced resource.
+
+For a breaking change, a new prefix is generally the clearest and safest option. A different field type can be useful as an additional guard, but it is not a substitute for versioning when the meaning of a field changes.
+
+### Compatibility guidelines
+
+| Schema change | Expected behavior / recommendation |
+|---|---|
+| Append a field with a default | New schema can read older payloads using the default. |
+| Append extra bytes | Older schema ignores bytes after its last declared field. |
+| Add an enum member | Older versions receive an unknown value as a plain `int`; handle it explicitly. |
+| Remove or rename a field | Do not assume compatibility; consider the resulting layout and meaning. |
+| Reuse a field for a different meaning with the same type | Dangerous: old payloads may decode successfully but mean something different. Use a new prefix or a genuinely distinct representation. |
+| Change the type or order of an existing field | Treat as a breaking change unless compatibility has been deliberately verified. |
+
+Schema compatibility helps old and new callbacks coexist, but it does not authenticate callback data or authorize an operation. Always validate the action and check the Telegram user's permissions in your application.
 
 ## Inspection and Debugging
 
