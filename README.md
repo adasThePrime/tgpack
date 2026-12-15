@@ -209,6 +209,10 @@ handle_callback(like_data)
 
 ## Field Types
 
+Field types define how values are represented, encoded, and decoded in the binary payload. Each field type has a specific data format, size, and range of supported values.
+
+Choosing the appropriate field type helps minimize payload size while ensuring values can be represented accurately. Some types use a fixed number of bytes, while others use variable-length encoding to reduce storage overhead for smaller values.
+
 | Type | Size | Description |
 |---|---|---|
 | `UInt8` | 1 B | Unsigned 8 bit integer (0 to 255) |
@@ -248,7 +252,7 @@ class Compact(CallbackData, prefix=1):
     user_id: UInt64    # 0 to 18,446,744,073,709,551,615
     score: Int8        # -128 to 127 (signed)
     counter: VarInt    # 1 byte if under 128, grows as needed
-    delta: SVarInt     # 1 byte for -64 to 63, grows as needed (ZigZag signed)
+    delta: SVarInt     # 1 byte for -64 to 63, grows as needed
     cfg: BitStruct[("mode", 3), ("active", 1), ("level", 4)] # 1 byte total
 ```
 
