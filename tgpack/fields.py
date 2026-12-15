@@ -92,7 +92,7 @@ class Field:
         Parameters
         ----------
         value : Any
-            The value to check.
+            Value to validate.
 
         Raises
         ------
@@ -707,7 +707,7 @@ class Bool(Field):
         Parameters
         ----------
         value : Any
-            Must be ``bool`` or ``int``.
+            Value to validate.
 
         Raises
         ------
@@ -1242,7 +1242,7 @@ class FixedBytes(Field):
 
         Parameters
         ----------
-        value : bytes
+        value : Any
             Value to validate.
 
         Raises
@@ -1321,8 +1321,8 @@ class _EnumField(Field):
 
         Parameters
         ----------
-        value: Any
-            Value to validate
+        value : Any
+            Value to validate.
 
         Raises
         ------
@@ -1557,7 +1557,7 @@ class Maybe(Field):
         Parameters
         ----------
         value : Any
-            ``None`` or a value valid for the inner field.
+            Value to validate.
 
         Raises
         ------
