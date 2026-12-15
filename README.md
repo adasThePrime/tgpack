@@ -47,11 +47,23 @@ With tgpack you get **typed fields**, **validation**, **auto routing**, and **pa
 
 ## Installation
 
+**Install from PyPI:**
+
 ```bash
 pip install tgpack
 ```
 
-Requires Python 3.10 or later. No runtime dependencies.
+**Install from source:**
+
+To test the latest development changes, clone the dev branch and install it in editable mode:
+
+```bash
+git clone -b dev https://github.com/adasThePrime/tgpack.git
+cd tgpack
+pip install -e .
+```
+
+Requires **Python 3.10** or later. No runtime dependencies.
 
 ## Table of Contents
 
@@ -82,6 +94,10 @@ Requires Python 3.10 or later. No runtime dependencies.
 - [License](#license)
 
 ## Quick Start
+
+Get started with tgpack by defining a callback schema, packing values into compact callback data, and unpacking them when a callback is received.
+
+This example demonstrates how to define field types, create a callback instance, serialize it into a string and restore the original values.
 
 ```python
 from tgpack import CallbackData, UInt8, Bool
@@ -261,7 +277,7 @@ class Compact(CallbackData, prefix=1):
 Add constraints and validators to any field:
 
 >[!NOTE]
-> **v1.1.0+:** `field()` constraints are enforced on both construction and unpacking.
+> **v1.1.0:** `field()` constraints are enforced on both construction and unpacking.
 
 ```python
 from tgpack import CallbackData, Str, UInt8, field
@@ -888,6 +904,8 @@ An old button with `post_id=123456` is stored as the four bytes `00 01 e2 40`. T
 
 ## Inspection and Debugging
 
+tgpack provides methods to inspect schemas and serialized callback data, making it easier to understand, test, and debug your callback payloads.
+
 ```python
 from tgpack import CallbackData, UInt8, UInt16
 
@@ -963,6 +981,11 @@ result, _ = unpack_bitflags(flags, ["read", "write", "execute"])
 
 ## Encodings
 
+tgpack supports multiple encodings for converting binary payloads into strings that can be used as Telegram `callback_data`. Choose between URL-safe Base64, Base85 and hexadecimal encoding based on payload capacity and readability. You can specify an encoding when packing or unpacking data, or set a global default that applies across packing, unpacking, size checks, and callback routing.
+
+>[!NOTE]
+> **v1.1.0**: `BINARY_CAPACITY` is deprecated. Use `binary_capacity()` instead, which reflects the active or specified encoding.
+
 ```python
 from tgpack import (binary_capacity, decode_base64, decode_base85, decode_hex,
                     encode_base64, encode_base85, encode_hex,
@@ -1003,9 +1026,6 @@ raw_b85 = decode_base85(b85_str) # b'\x01\x00*\x01'
 hex_str = encode_hex(raw)        # "01002a01"
 raw_hex = decode_hex(hex_str)    # b'\x01\x00*\x01'
 ```
-
->[!NOTE]
-> **v1.1.0+**: `BINARY_CAPACITY` is deprecated. Use `binary_capacity()` instead, which reflects the active or specified encoding.
 
 ## Security
 
