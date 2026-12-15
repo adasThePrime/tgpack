@@ -212,15 +212,15 @@ handle_callback(like_data)
 | Type | Size | Description |
 |---|---|---|
 | `UInt8` | 1 B | Unsigned 8 bit integer (0 to 255) |
-| `UInt16` | 2 B | Unsigned 16 bit integer (0 to 65535) |
-| `UInt32` | 4 B | Unsigned 32 bit integer |
-| `UInt64` | 8 B | Unsigned 64 bit integer |
-| `Int8` | 1 B | Signed 8 bit integer (minus 128 to 127) |
-| `Int16` | 2 B | Signed 16 bit integer |
-| `Int32` | 4 B | Signed 32 bit integer |
-| `Int64` | 8 B | Signed 64 bit integer |
-| `VarInt` | 1 to 5 B | Variable length unsigned integer (LEB128) |
-| `SVarInt` | 1 to 5 B | Variable length signed integer (ZigZag + LEB128) |
+| `UInt16` | 2 B | Unsigned 16 bit integer (0 to 65,535) |
+| `UInt32` | 4 B | Unsigned 32 bit integer (0 to 4,294,967,295) |
+| `UInt64` | 8 B | Unsigned 64 bit integer (0 to 18,446,744,073,709,551,615) |
+| `Int8` | 1 B | Signed 8 bit integer (-128 to 127) |
+| `Int16` | 2 B | Signed 16 bit integer (-32,768 to 32,767) |
+| `Int32` | 4 B | Signed 32 bit integer (-2,147,483,648 to 2,147,483,647) |
+| `Int64` | 8 B | Signed 64 bit integer (-9,223,372,036,854,775,808 to 9,223,372,036,854,775,807) |
+| `VarInt` | 1 to 5 B | Variable length unsigned integer (LEB128) (0 to 4,294,967,295) |
+| `SVarInt` | 1 to 5 B | Variable length signed integer (ZigZag + LEB128) (-2,147,483,648 to 2,147,483,647) |
 | `Bool` | 1 B | Boolean flag |
 | `Float16` | 2 B | Half precision float |
 | `Float32` | 4 B | Single precision float |
@@ -243,12 +243,12 @@ handle_callback(like_data)
 class Compact(CallbackData, prefix=1):
     # Use the smallest type that fits your range
     page: UInt8        # 0 to 255 (most pagination)
-    item_count: UInt16 # 0 to 65535
-    post_id: UInt32    # 0 to 4 billion
-    user_id: UInt64    # 0 to 18.4 quintillion
+    item_count: UInt16 # 0 to 65,535
+    post_id: UInt32    # 0 to 4,294,967,295
+    user_id: UInt64    # 0 to 18,446,744,073,709,551,615
     score: Int8        # -128 to 127 (signed)
     counter: VarInt    # 1 byte if under 128, grows as needed
-    delta: SVarInt     # 1 byte for -64 to 63 (ZigZag signed)
+    delta: SVarInt     # 1 byte for -64 to 63, grows as needed (ZigZag signed)
     cfg: BitStruct[("mode", 3), ("active", 1), ("level", 4)] # 1 byte total
 ```
 
