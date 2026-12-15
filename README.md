@@ -289,6 +289,8 @@ UserProfile.unpack("CgUCVVMHYUBiLmNvbQoy") # ValidationError: Value 5 is less th
 
 ### Constraint shortcuts
 
+The `field()` function provides shortcuts for defining common field constraints directly in your schema. These parameters let you enforce value boundaries, pattern matching, custom checks, and default values without writing separate validation logic.
+
 | Parameters | Meaning | Example |
 |---|---|---|
 | `ge=N` | Value >= N | `field(ge=0)` |
@@ -301,6 +303,10 @@ UserProfile.unpack("CgUCVVMHYUBiLmNvbQoy") # ValidationError: Value 5 is less th
 | `default=val` | Default value if omitted | `field(default=1, ge=1)` |
 
 ### Built in validators
+
+tgpack provides a collection of reusable validators through `tgpack.validators`. They cover common validation tasks such as email and URL formats, IP addresses, numeric values, string patterns, and path safety.
+
+Validators can be used directly to check values, or used as factories to create customized validation rules. Some validators also provide a `.parse()` method to validate and return parsed values or objects.
 
 ```python
 from tgpack import validators as V
