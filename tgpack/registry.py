@@ -9,7 +9,7 @@ Examples
 >>> from tgpack import CallbackData, CallbackRouter, UInt8, UInt16
 >>>
 >>> class Vote(CallbackData, prefix=1):
-...     vote: UInt16
+...     poll_id: UInt16
 ...     option: UInt8
 >>>
 >>> class Page(CallbackData, prefix=2):
@@ -24,43 +24,17 @@ True
 
 from __future__ import annotations
 
-from typing import Any
+import inspect
+from typing import Any, Callable, TypeVar
 
 from .buffer import Reader
 from .encoding import (decode_base64, decode_base85, decode_hex,
                        get_default_encoding)
-from .exceptions import PrefixConflictError, UnpackError
-from .schema import CallbackData
+from .exceptions import (HandlerNotFoundError, PrefixConflictError,
+                         TgPackError, UnpackError)
+from .schema import CallbackData, decode_prefix
 
-
-def _decode_prefix(reader: Reader) -> int:
-    """
-    Decode a VarInt prefix from *reader*
-
-    Parameters
-    ----------
-    reader : Reader
-        Source reader.
-
-    Returns
-    -------
-    int
-        The decoded non-negative prefix integer.
-
-    Raises
-    ------
-    UnpackError
-        If the prefix is truncated or exceeds 3 bytes.
-    """
-    result = 0
-    shift = 0
-    for _ in range(3):
-        byte = reader.read_byte()
-        result |= (byte & 0x7F) << shift
-        if not (byte & 0x80):
-            return result
-        shift += 7
-    raise UnpackError("Prefix exceeds 3 bytes")
+_H = TypeVar("_H", bound=Callable[..., Any])
 
 
 class CallbackRouter:
@@ -83,10 +57,11 @@ class CallbackRouter:
     ...         handle_page(p)
     """
 
-    __slots__ = ("_schemas",)
+    __slots__ = ("_schemas", "_handlers")
 
     def __init__(self, schemas: list[type[CallbackData]] | None = None) -> None:
         self._schemas: dict[int, type[CallbackData]] = {}
+        self._handlers: dict[int, Callable[..., Any]] = {}
         if schemas:
             for schema in schemas:
                 self.register(schema)
@@ -135,13 +110,47 @@ class CallbackRouter:
     def schemas(self) -> dict[int, type[CallbackData]]:
         """
         Read-only copy of the prefix -> schema mapping.
-
+    
         Returns
         -------
         dict[int, type[CallbackData]]
             Copy of the ``{prefix: schema}`` mapping.
         """
         return dict(self._schemas)
+
+
+    def _resolve_handler(
+        self,
+        data: str | bytes | bytearray | memoryview,
+        encoding: str | None
+    ) -> tuple[CallbackData, Callable[..., Any]]:
+        """
+        Unpack *data* and look up the registered handler for its schema.
+
+        Parameters
+        ----------
+        data : str | bytes | bytearray | memoryview
+            Encoded callback data string **or** raw packed bytes.
+        encoding : str, optional
+            One of :data:`~tgpack.encoding.SUPPORTED_ENCODINGS`. Defaults to
+            :func:`~tgpack.encoding.get_default_encoding`.
+
+        Returns
+        -------
+        tuple[CallbackData, callable]
+            ``(instance, handler)`` pair.
+
+        Raises
+        ------
+        HandlerNotFoundError
+            If no handler is registered for the unpacked schema.
+        """
+        obj = self.unpack(data, encoding=encoding)
+        prefix = type(obj)._prefix
+        handler = self._handlers.get(prefix) if prefix is not None else None
+        if handler is None:
+            raise HandlerNotFoundError(f"No handler registered for schema {type(obj).__name__}")
+        return obj, handler
 
 
     def register(self, schema: type[CallbackData]) -> CallbackRouter:
@@ -192,7 +201,128 @@ class CallbackRouter:
         prefix = schema._prefix
         if prefix is not None and self._schemas.get(prefix) is schema:
             del self._schemas[prefix]
+            self._handlers.pop(prefix, None)
 
+
+    def on(self, schema: type[CallbackData]) -> Callable[[_H], _H]:
+        """
+        Decorator to register a handler function for *schema*.
+
+        Automatically registers *schema* with the router if not already registered. Both
+        sync and async handlers are supported.
+
+        Parameters
+        ----------
+        schema : type[CallbackData]
+            A :class:`~tgpack.schema.CallbackData` subclass with a ``prefix``.
+
+        Returns
+        -------
+        callable
+            Decorator that binds the function to *schema* and returns it unchanged.
+
+        Raises
+        ------
+        ValueError
+            If *schema* has no prefix or already has a registered handler.
+        """
+        self.register(schema)
+        prefix = schema._prefix
+        if prefix in self._handlers:
+            raise ValueError(f"Handler already registered for schema {schema.__name__}")
+
+        def _decorator(func: _H) -> _H:
+            if prefix in self._handlers:
+                raise ValueError(
+                    f"Handler already registered for schema {schema.__name__}"
+                )
+            self._handlers[prefix] = func
+            return func
+
+        return _decorator
+
+
+    async def dispatch(
+        self,
+        data: str | bytes | bytearray | memoryview,
+        /,
+        *args: Any,
+        encoding: str | None = None,
+        **kwargs: Any
+    ) -> Any:
+        """
+        Unpack *data* and invoke the registered handler (sync or async).
+
+        Parameters
+        ----------
+        data : str | bytes | bytearray | memoryview
+            Encoded callback data string **or** raw packed bytes.
+        *args : Any
+            Extra positional arguments forwarded to the handler after the unpacked
+            schema instance.
+        encoding : str, optional
+            One of :data:`~tgpack.encoding.SUPPORTED_ENCODINGS`. Defaults to
+            :func:`~tgpack.encoding.get_default_encoding`.
+        **kwargs : Any
+            Extra keyword arguments forwarded to the handler.
+
+        Returns
+        -------
+        Any
+            The handler's return value.
+        """
+        obj, handler = self._resolve_handler(data, encoding)
+        result = handler(obj, *args, **kwargs)
+        if inspect.isawaitable(result):
+            return await result
+        return result
+
+
+    def dispatch_sync(
+        self,
+        data: str | bytes | bytearray | memoryview,
+        /,
+        *args: Any,
+        encoding: str | None = None,
+        **kwargs: Any
+    ) -> Any:
+        """
+        Synchronously unpack *data* and invoke the registered sync handler.
+
+        Parameters
+        ----------
+        data : str | bytes | bytearray | memoryview
+            Encoded callback data string **or** raw packed bytes.
+        *args : Any
+            Extra positional arguments forwarded to the handler after the unpacked
+            schema instance.
+        encoding : str, optional
+            One of :data:`~tgpack.encoding.SUPPORTED_ENCODINGS`. Defaults to
+            :func:`~tgpack.encoding.get_default_encoding`.
+        **kwargs : Any
+            Extra keyword arguments forwarded to the handler.
+
+        Returns
+        -------
+        Any
+            The handler's return value.
+
+        Raises
+        ------
+        TypeError
+            If the matched handler is asynchronous.
+        """
+        obj, handler = self._resolve_handler(data, encoding)
+        result = handler(obj, *args, **kwargs)
+        if inspect.isawaitable(result):
+            if inspect.iscoroutine(result):
+                result.close()
+            handler_name = getattr(handler, "__name__", repr(handler))
+            raise TypeError(
+                f"Handler {handler_name!r} is async; use 'await router.dispatch(...)'"
+            )
+        return result
+    
 
     def get_schema(self, prefix: int) -> type[CallbackData] | None:
         """
@@ -284,7 +414,7 @@ class CallbackRouter:
             If the prefix is unknown or data is malformed.
         """
         reader = Reader(data)
-        prefix = _decode_prefix(reader)
+        prefix = decode_prefix(reader)
 
         schema = self._schemas.get(prefix)
         if schema is None:
@@ -296,7 +426,7 @@ class CallbackRouter:
         self, data: str | bytes | bytearray | memoryview, *, encoding: str | None = None
     ) -> CallbackData | None:
         """
-        Try to unpack, returning ``None`` on any error.
+        Try to unpack, returning ``None`` on :class:`~tgpack.exceptions.TgPackError`.
 
         Accepts both encoded strings and raw ``bytes``.
 
@@ -311,11 +441,11 @@ class CallbackRouter:
         Returns
         -------
         CallbackData | None
-            The unpacked instance, or ``None`` on failure.
+            The unpacked instance, or ``None`` on unpacking or validation error.
         """
         try:
             return self.unpack(data, encoding=encoding)
-        except Exception:
+        except TgPackError:
             return None
 
 
@@ -323,7 +453,8 @@ class CallbackRouter:
         self, data: bytes | bytearray | memoryview
     ) -> CallbackData | None:
         """
-        Try to unpack raw bytes, returning ``None`` on any error.
+        Try to unpack raw bytes, returning ``None`` on
+        :class:`~tgpack.exceptions.TgPackError`.
 
         Parameters
         ----------
@@ -333,9 +464,9 @@ class CallbackRouter:
         Returns
         -------
         CallbackData | None
-            The unpacked instance, or ``None`` on failure.
+            The unpacked instance, or ``None`` on unpacking or validation error.
         """
         try:
             return self.unpack_bytes(data)
-        except Exception:
+        except TgPackError:
             return None

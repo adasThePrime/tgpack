@@ -34,8 +34,8 @@ from .encoding import (CALLBACK_DATA_MAX_BYTES, binary_capacity, check_size,
                        decode, decode_base64, decode_base85, decode_hex,
                        encode, encode_base64, encode_base85, encode_hex,
                        get_default_encoding, set_default_encoding)
-from .exceptions import (PackError, PrefixConflictError, SchemaError,
-                         SizeLimitError, TgPackError, UnpackError,
+from .exceptions import (HandlerNotFoundError, PackError, PrefixConflictError,
+                         SchemaError, SizeLimitError, TgPackError, UnpackError,
                          ValidationError)
 from .fields import (MISSING, UUID, BitFlags, Bits, BitStruct, Bool, Enum8,
                      Enum16, Field, FieldInfo, FieldSpec, FixedBytes, FixedStr,
@@ -54,6 +54,7 @@ __all__ = [
     "ValidationError",
     "SizeLimitError",
     "PrefixConflictError",
+    "HandlerNotFoundError",
     # Encoding
     "CALLBACK_DATA_MAX_BYTES",
     "binary_capacity",
