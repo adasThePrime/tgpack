@@ -58,7 +58,7 @@ def _validate_field_value(fi: FieldInfo, value: Any) -> None:
             v(value)
 
 
-def _encode_prefix(prefix: int) -> bytes:
+def encode_prefix(prefix: int) -> bytes:
     """
     Encode a schema prefix as a 1-3 byte VarInt.
 
@@ -81,7 +81,7 @@ def _encode_prefix(prefix: int) -> bytes:
     return bytes(buf)
 
 
-def _decode_prefix(reader: Reader) -> int:
+def decode_prefix(reader: Reader) -> int:
     """
     Decode a VarInt prefix from *reader*.
 
@@ -144,7 +144,7 @@ class _CallbackMeta(type):
             if prefix > 0xFFFF:
                 raise SchemaError("prefix must be <= 65,535 (fits in 1-3 VarInt bytes)")
             cls._prefix = prefix
-            cls._prefix_bytes = _encode_prefix(prefix)
+            cls._prefix_bytes = encode_prefix(prefix)
         else:
             cls._prefix = None
             cls._prefix_bytes = b""
@@ -420,7 +420,7 @@ class CallbackData(metaclass=_CallbackMeta):
         reader = Reader(data)
     
         if cls._prefix is not None:
-            prefix = _decode_prefix(reader)
+            prefix = decode_prefix(reader)
             if prefix != cls._prefix:
                 raise UnpackError(
                     f"Expected prefix {cls._prefix} for "
