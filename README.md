@@ -1,6 +1,6 @@
 # tgpack
 
-**Lightweight, zero-dependency binary packing and validation for Telegram Bot callback_data**
+**Lightweight, zero-dependency binary packing and validation for Telegram Bot callback_data and deep links**
 
 >[!TIP]
 > The full API reference and module documentation are available in the [GitHub Wiki](https://github.com/adasThePrime/tgpack/wiki).
@@ -70,28 +70,32 @@ Requires **Python 3.10** or later. No runtime dependencies.
 - [Quick Start](#quick-start)
 - [Bot Example](#bot-example)
 - [Field Types](#field-types)
+- [Schemas](#schemas)
+  - [Schema Inheritance](#schema-inheritance)
+  - [Schema Versioning](#schema-versioning)
+  - [Schema Compatibility](#schema-compatibility)
+    - [Trailing fields](#trailing-fields)
+    - [Unknown enum values](#unknown-enum-values)
+    - [Changed fields](#changed-fields)
 - [Validation](#validation)
   - [Constraint shortcuts](#constraint-shortcuts)
   - [Built in validators](#built-in-validators)
-  - [IDN and Punycode](#idn-and-punycode)
-  - [Path Safety](#path-safety)
-  - [Regex Validators](#regex-validators)
+      - [IDN and Punycode](#idn-and-punycode)
+      - [Path Safety](#path-safety)
+      - [Regex Validators](#regex-validators)
 - [Custom Field Types](#custom-field-types)
   - [Using `custom_type()`](#using-custom_type)
   - [Subclassing `Field`](#subclassing-field)
 - [Callback Routing](#callback-routing)
-- [Pattern Matching](#pattern-matching)
-- [Schema Inheritance](#schema-inheritance)
-- [Schema Versioning](#schema-versioning)
-- [Schema Compatibility](#schema-compatibility)
-  - [Trailing fields](#trailing-fields)
-  - [Unknown enum values](#unknown-enum-values)
-  - [Changed fields](#changed-fields)
+- [Dispatching Callbacks](#dispatching-callbacks)
+  - [Pattern Matching Dispatch](#pattern-matching-dispatch)
+  - [Decorator-Based Dispatch](#decorator-based-dispatch)
 - [Inspection and Debugging](#inspection-and-debugging)
-- [Low Level API](#low-level-api)
 - [Encodings](#encodings)
+- [Low Level API](#low-level-api)
 - [Security](#security)
 - [License](#license)
+
 
 ## Quick Start
 
@@ -256,8 +260,9 @@ Choosing the appropriate field type helps minimize payload size while ensuring v
 | `BitStruct[...]` | ceil(bits/8) B | Multiple named bit-fields packed into minimal bytes |
 | `UUID` | 16 B | 128-bit `uuid.UUID` stored as 16 raw bytes |
 | `Timestamp32` | 4 B | Unsigned 32-bit UTC epoch `datetime` (1970–2106) |
+| `Array[T]` / `Array[T, n]` | 1+ B | Variable-length list of `T` (optional max item count `n`) |
 
-**Choosing the right integer type:**
+**Choosing the right integer / compact type:**
 
 ```python
 class Compact(CallbackData, prefix=1):
@@ -269,15 +274,221 @@ class Compact(CallbackData, prefix=1):
     score: Int8        # -128 to 127 (signed)
     counter: VarInt    # 1 byte if under 128, grows as needed
     delta: SVarInt     # 1 byte for -64 to 63, grows as needed
+    tags: Array[UInt8, 8] # up to 8 tag IDs (bounded so fits() stays True)
     cfg: BitStruct[("mode", 3), ("active", 1), ("level", 4)] # 1 byte total
 ```
 
+## Schemas
+
+**Schema** in tgpack is a `CallbackData` subclass that defines the binary layout of a callback payload using Python type annotations. When a class is defined, tgpack's metaclass inspects its field annotations, defaults, and `field()` validators once and maps them to a fixed positional binary format:
+
+- **Zero wire overhead for names:** Only the optional VarInt `prefix` and the packed field values are written (no field names, type tags, or headers).
+- **Routing via `prefix`:** Each concrete schema declares a unique `prefix` (0 to 65,535) so `CallbackRouter` can identify which schema to unpack from incoming bytes.
+- **Immutable & validated:** Instances are immutable after creation, and both construction and `unpack()` enforce the same type and `field()` constraints.
+
+### Schema Inheritance
+
+Define an abstract base schema (without a `prefix`) to share common fields, defaults, and validators across multiple callback types. Concrete subclasses inherit the base fields in order before their own fields and each declare a unique `prefix`:
+
+```python
+class BaseAction(CallbackData):
+    """No prefix, abstract base."""
+    user_id: UInt32
+
+class LikeAction(BaseAction, prefix=30):
+    post_id: UInt32
+
+class CommentAction(BaseAction, prefix=31):
+    comment_id: UInt32
+    emoji: UInt8
+
+# LikeAction has fields: user_id, post_id
+# CommentAction has fields: user_id, comment_id, emoji
+like = LikeAction(user_id=12345, post_id=67890)
+comment = CommentAction(user_id=12345, comment_id=98765, emoji=1)
+```
+
+### Schema Versioning
+
+tgpack intentionally avoids embedding schema version headers or field tags in the binary payload. Every byte of Telegram's 64-byte `callback_data` limit matters, and adding a dedicated version field would introduce unnecessary overhead to every button, particularly for smaller bots that don't require schema versioning at all.
+
+Instead, schema evolution is handled cleanly through **prefixes**:
+
+1. Keep the legacy schema class and its `prefix` unchanged so inline buttons already sent in user chats continue to work.
+2. Define the updated schema with a new `prefix`.
+3. Register both in `CallbackRouter` and handle them side by side.
+
+```python
+class VoteV1(CallbackData, prefix=1):
+    poll_id: UInt16
+    option: UInt8
+
+class VoteV2(CallbackData, prefix=2):
+    poll_id: UInt32
+    option: UInt8
+    anonymous: Bool = False
+
+router = CallbackRouter([VoteV1, VoteV2])
+
+match router.unpack(callback_query.data):
+    case VoteV1(poll_id=pid, option=opt):
+        record_vote(pid, opt, anonymous=False)
+    case VoteV2(poll_id=pid, option=opt, anonymous=anon):
+        record_vote(pid, opt, anonymous=anon)
+```
+
+*(For purely additive changes, such as appending new fields with default values to an existing schema, older payloads can still be unpacked successfully, with the new fields populated using their default values.)*
+
+### Schema Compatibility
+
+Callback data can remain in users' chat histories long after a bot has been updated. Schema compatibility helps newer and older versions of your bot handle these callbacks safely when a schema evolves.
+
+#### Trailing fields
+
+By design, `unpack()` and `unpack_bytes()` ignore trailing bytes beyond the last field declared by the schema. Extra bytes are not read, decoded, or stored.
+
+This allows an older schema to read the fields it knows when a newer schema appends data. A newer schema can also read an older payload when the added trailing field has a default value.
+
+```python
+# Original schema
+class Poll(CallbackData, prefix=1):
+    poll_id: UInt16
+    option: UInt8
+
+# New schema: an optional field is appended
+class PollNew(CallbackData, prefix=1):
+    poll_id: UInt16
+    option: UInt8
+    anonymous: Bool = False
+
+new_payload = PollNew(
+    poll_id=42,
+    option=1,
+    anonymous=True,
+).pack()
+
+# The old schema reads its known fields and ignores the trailing byte.
+old_result = Poll.unpack(new_payload)
+print(old_result)
+# Poll(poll_id=42, option=1)
+
+# The new schema reads an old payload and supplies the field default.
+old_payload = Poll(poll_id=42, option=1).pack()
+new_result = PollNew.unpack(old_payload)
+print(new_result)
+# PollNew(poll_id=42, option=1, anonymous=False)
+```
+
+This behavior is intended for **trailing, additive changes**. It does not make arbitrary changes to a schema compatible.
+
+#### Unknown enum values
+
+`Enum8` and `Enum16` return an unknown value as a plain `int` rather than raising an exception. This lets an older bot unpack callback data containing an enum member introduced by a newer version.
+
+For example, an older release may know only `DOWNLOAD` and `DELETE`:
+
+```python
+from enum import IntEnum
+
+from tgpack import CallbackData, Enum8, UInt32
+
+class FileAction(IntEnum):
+    DOWNLOAD = 1
+    DELETE = 2
+
+class FileCallback(CallbackData, prefix=10):
+    file_id: UInt32
+    action: Enum8[FileAction]
+```
+
+A newer release might add `ARCHIVE = 3`. If the older release receives that value, `unpack()` returns `3` as a regular `int`, because `ARCHIVE` is not present in its version of `FileAction`.
+
+Handle known actions explicitly and provide a fallback for unknown values:
+
+```python
+class FileAction(IntEnum):
+    DOWNLOAD = 1
+    DELETE = 2
+ 
+# inside your handler
+action = callback.action
+if action == FileAction.DOWNLOAD:
+    download_file(callback.file_id)
+elif action == FileAction.DELETE:
+    delete_file(callback.file_id)
+elif isinstance(action, FileAction):
+    show_unsupported_action()
+else:
+    show_outdated_button_message()
+```
+
+The fallback is important. Avoid treating every value that is not `DELETE` as `DOWNLOAD`, for example. An unknown value must not accidentally trigger a different operation.
+
+If you want strict enum validation instead of accepting unknown values, attach a validator:
+
+```python
+from tgpack import field
+from tgpack import validators as V
+ 
+
+class StrictFileCallback(CallbackData, prefix=11):
+    file_id: UInt32
+    action: Enum8[FileAction] = field(check=V.one_of(*FileAction))
+```
+
+With this validator, values that are not members of `FileAction` are rejected during validation.
+
+#### Changed fields
+
+A schema change can be **incompatible** even when old payloads still unpack without errors.
+
+**Changed meaning**
+
+Suppose an older release defines:
+
+```python
+class ItemCallback(CallbackData, prefix=20):
+    item_id: UInt64
+```
+
+A later release changes the meaning of that field but keeps the same binary type:
+
+```python
+class ItemCallback(CallbackData, prefix=20):
+    user_id: UInt64
+```
+
+Both fields are encoded as an eight-byte unsigned integer. The old payload will therefore still unpack successfully, but the new code will interpret the old `item_id` as a `user_id`.
+
+**Changed type**
+
+The payload stores no type information, so old bytes are decoded using whatever type the current schema declares.
+
+
+Suppose an older release defines:
+
+```python
+class PostCallback(CallbackData, prefix=21):
+    post_id: UInt32
+```
+
+A later release narrows the field:
+
+```python
+class PostCallback(CallbackData, prefix=21):
+    post_id: UInt16
+```
+
+An old button with `post_id=123456` is stored as the four bytes `00 01 e2 40`. The new schema reads only the first two, ignores the rest as trailing bytes, and returns `post_id=1`. No error is raised, and the bot may act on the wrong post.
+
 ## Validation
 
-Add constraints and validators to any field:
+While every field type already enforces its own binary bounds, `field()` lets you attach domain-specific constraints, default values, and custom validators directly to schema fields without adding any bytes to the wire payload. All constraints run automatically on both schema construction and deserialization, raising `ValidationError` if any check fails.
 
 >[!NOTE]
-> **v1.1.0:** `field()` constraints are enforced on both construction and unpacking.
+> **v1.1.0:** `field()` constraints are now enforced by default during both construction and unpacking.
+
+Add constraints and validators to any field:
 
 ```python
 from tgpack import CallbackData, Str, UInt8, field
@@ -386,7 +597,7 @@ class Strict(CallbackData, prefix=11):
     code: Str = field(check=[V.length(min_len=2, max_len=5), V.matches(r'^[A-Z]+$')])
 ```
 
-### IDN and Punycode
+#### IDN and Punycode
 
 `V.url` and `V.email` validate hostnames and domains, supporting both Unicode internationalized domains and ASCII Punycode (`xn--...`). Both also provide `.normalize()` to convert between Punycode and Unicode.
 
@@ -423,11 +634,11 @@ ascii_url("https://münchen.de") # ValidationError
 ascii_email("user@münchen.de")  # ValidationError
 ```
 
-### Path Safety
+#### Path Safety
 
 Three validators prevent path traversal attacks, null byte injection and unsafe directory references. These are especially useful when callback data contains file paths or identifiers that might be used in filesystem operations.
 
-#### `V.safe_path()`
+`V.safe_path()`
 
 The strictest option. Rejects path traversal (`..`), null bytes, and absolute paths (both Unix and Windows). Use this when callback data should only reference files inside a known directory.
 
@@ -448,7 +659,7 @@ FileDownload(path="C:\\Windows\\system.ini") # ValidationError: absolute
 FileDownload(path="file\x00.txt")            # ValidationError: null byte
 ```
 
-#### `V.no_path_traversal()`
+`V.no_path_traversal()`
 
 Allows absolute paths but still rejects `..` traversal sequences and null bytes. Use this when absolute paths are acceptable but escaping a directory tree is not.
 
@@ -462,7 +673,7 @@ LogView(path="../../etc/passwd")  # ValidationError: traversal
 LogView(path="dir\\..\\secret")   # ValidationError: traversal
 ```
 
-#### `V.filename()`
+`V.filename()`
 
 Validates a bare filename with no directory separators. Also rejects null bytes and directory references (`.`, `..`).
 
@@ -479,18 +690,7 @@ Attachment(name="..")             # ValidationError: directory reference
 Attachment(name="..")             # ValidationError: directory reference
 ```
 
-#### What each validator catches
-
-| Attack | `safe_path` | `no_path_traversal` | `filename` |
-|---|---|---|---|
-| `../` traversal | Blocked | Blocked | Blocked |
-| `..\\` traversal | Blocked | Blocked | Blocked |
-| Null byte `\x00` | Blocked | Blocked | Blocked |
-| Absolute `/path` | Blocked | Allowed | Blocked |
-| Absolute `C:\path` | Blocked | Allowed | Blocked |
-| Directory separators | Allowed | Allowed | Blocked |
-
-### Regex Validators
+#### Regex Validators
 
 `V.regex()` returns a `RegexValidator` that works as a **validator** in `field(check=...)` AND provides **match extraction** methods. This is useful when you need to both validate callback data AND parse structured strings.
 
@@ -548,6 +748,8 @@ rv_ci("HELLO") # OK
 ```
 
 ## Custom Field Types
+
+When the built-in field types do not match your domain object (such as RGB colors, coordinates, or custom compact encodings), you can define your own reusable field types that plug directly into `CallbackData` schemas, `fits()`, and `field()` validators. Use `custom_type()` for simple fixed-size types, or subclass `Field` directly when you need variable-length encoding or parameterized types.
 
 ### Using `custom_type()`
 
@@ -687,9 +889,13 @@ if result is None:
     print("Unknown or corrupted callback data")
 ```
 
-## Pattern Matching
+## Dispatching Callbacks
 
-Combine routing with Python 3.10+ `match/case` for clean handler dispatch:
+Once `CallbackRouter` decodes an incoming callback payload, you can dispatch it using either Python structural pattern matching or decorators.
+
+### Pattern Matching Dispatch
+
+Combine routing with **Python 3.10+** `match/case` for clean handler dispatch:
 
 ```python
 action = router.unpack(data)
@@ -707,200 +913,27 @@ match action:
         return f"Deleted item {iid}"
 ```
 
-## Schema Inheritance
+### Decorator-Based Dispatch
 
-Share common fields across schemas:
-
-```python
-class BaseAction(CallbackData):
-    """No prefix, abstract base."""
-    user_id: UInt32
-
-class LikeAction(BaseAction, prefix=30):
-    post_id: UInt32
-
-class CommentAction(BaseAction, prefix=31):
-    comment_id: UInt32
-    emoji: UInt8
-
-# LikeAction has fields: user_id, post_id
-# CommentAction has fields: user_id, comment_id, emoji
-like = LikeAction(user_id=12345, post_id=67890)
-comment = CommentAction(user_id=12345, comment_id=98765, emoji=1)
-```
-
-## Schema Versioning
-
-tgpack intentionally avoids embedding schema version headers or field tags in the binary payload. Every byte of Telegram's 64-byte `callback_data` limit matters, and adding a dedicated version field would introduce unnecessary overhead to every button, particularly for smaller bots that don't require schema versioning at all.
-
-Instead, schema evolution is handled cleanly through **prefixes**:
-
-1. Keep the legacy schema class and its `prefix` unchanged so inline buttons already sent in user chats continue to work.
-2. Define the updated schema with a new `prefix`.
-3. Register both in `CallbackRouter` and handle them side by side.
+For larger bots with many callback schemas, bind handlers directly to schemas instead of maintaining a single large `match` block. Both async and sync handlers are supported:
 
 ```python
-class VoteV1(CallbackData, prefix=1):
-    poll_id: UInt16
-    option: UInt8
+router = CallbackRouter()
 
-class VoteV2(CallbackData, prefix=2):
-    poll_id: UInt32
-    option: UInt8
-    anonymous: Bool = False
+@router.on(Vote)
+async def handle_vote(vote: Vote, query):
+    await query.answer(f"Voted option {vote.option} on poll {vote.poll_id}")
 
-router = CallbackRouter([VoteV1, VoteV2])
+@router.on(Navigate)
+def handle_page(navigate: Navigate, query): # sync handlers work too
+    return f"Page {navigate.page}"
 
-match router.unpack(callback_query.data):
-    case VoteV1(poll_id=pid, option=opt):
-        record_vote(pid, opt, anonymous=False)
-    case VoteV2(poll_id=pid, option=opt, anonymous=anon):
-        record_vote(pid, opt, anonymous=anon)
+# In your bot's callback handler (forwards extra *args / **kwargs to the handler):
+await router.dispatch(callback_query.data, callback_query)
+
+# Or for strictly synchronous bots:
+router.dispatch_sync(callback_query.data, callback_query)
 ```
-
-*(For purely additive changes, such as appending new fields with default values to an existing schema, older payloads can still be unpacked successfully, with the new fields populated using their default values.)*
-
-## Schema Compatibility
-
-Callback data can remain in users' chat histories long after a bot has been updated. Schema compatibility helps newer and older versions of your bot handle these callbacks safely when a schema evolves.
-
-### Trailing fields
-
-By design, `unpack()` and `unpack_bytes()` ignore trailing bytes beyond the last field declared by the schema. Extra bytes are not read, decoded, or stored.
-
-This allows an older schema to read the fields it knows when a newer schema appends data. A newer schema can also read an older payload when the added trailing field has a default value.
-
-```python
-# Original schema
-class Poll(CallbackData, prefix=1):
-    poll_id: UInt16
-    option: UInt8
-
-# New schema: an optional field is appended
-class PollNew(CallbackData, prefix=1):
-    poll_id: UInt16
-    option: UInt8
-    anonymous: Bool = False
-
-new_payload = PollNew(
-    poll_id=42,
-    option=1,
-    anonymous=True,
-).pack()
-
-# The old schema reads its known fields and ignores the trailing byte.
-old_result = Poll.unpack(new_payload)
-print(old_result)
-# Poll(poll_id=42, option=1)
-
-# The new schema reads an old payload and supplies the field default.
-old_payload = Poll(poll_id=42, option=1).pack()
-new_result = PollNew.unpack(old_payload)
-print(new_result)
-# PollNew(poll_id=42, option=1, anonymous=False)
-```
-
-This behavior is intended for **trailing, additive changes**. It does not make arbitrary changes to a schema compatible.
-
-### Unknown enum values
-
-`Enum8` and `Enum16` return an unknown value as a plain `int` rather than raising an exception. This lets an older bot unpack callback data containing an enum member introduced by a newer version.
-
-For example, an older release may know only `DOWNLOAD` and `DELETE`:
-
-```python
-from enum import IntEnum
-
-from tgpack import CallbackData, Enum8, UInt32
-
-class FileAction(IntEnum):
-    DOWNLOAD = 1
-    DELETE = 2
-
-class FileCallback(CallbackData, prefix=10):
-    file_id: UInt32
-    action: Enum8[FileAction]
-```
-
-A newer release might add `ARCHIVE = 3`. If the older release receives that value, `unpack()` returns `3` as a regular `int`, because `ARCHIVE` is not present in its version of `FileAction`.
-
-Handle known actions explicitly and provide a fallback for unknown values:
-
-```python
-class FileAction(IntEnum):
-    DOWNLOAD = 1
-    DELETE = 2
- 
-# inside your handler
-action = callback.action
-if action == FileAction.DOWNLOAD:
-    download_file(callback.file_id)
-elif action == FileAction.DELETE:
-    delete_file(callback.file_id)
-elif isinstance(action, FileAction):
-    show_unsupported_action()
-else:
-    show_outdated_button_message()
-```
-
-The fallback is important. Avoid treating every value that is not `DELETE` as `DOWNLOAD`, for example. An unknown value must not accidentally trigger a different operation.
-
-If you want strict enum validation instead of accepting unknown values, attach a validator:
-
-```python
-from tgpack import field
-from tgpack import validators as V
- 
-
-class StrictFileCallback(CallbackData, prefix=11):
-    file_id: UInt32
-    action: Enum8[FileAction] = field(check=V.one_of(*FileAction))
-```
-
-With this validator, values that are not members of `FileAction` are rejected during validation.
-
-### Changed fields
-
-A schema change can be **incompatible** even when old payloads still unpack without errors.
-
-#### Changed meaning
-
-Suppose an older release defines:
-
-```python
-class ItemCallback(CallbackData, prefix=20):
-    item_id: UInt64
-```
-
-A later release changes the meaning of that field but keeps the same binary type:
-
-```python
-class ItemCallback(CallbackData, prefix=20):
-    user_id: UInt64
-```
-
-Both fields are encoded as an eight-byte unsigned integer. The old payload will therefore still unpack successfully, but the new code will interpret the old `item_id` as a `user_id`.
-
-#### Changed type
-
-The payload stores no type information, so old bytes are decoded using whatever type the current schema declares.
-
-
-Suppose an older release defines:
-
-```python
-class PostCallback(CallbackData, prefix=21):
-    post_id: UInt32
-```
-
-A later release narrows the field:
-
-```python
-class PostCallback(CallbackData, prefix=21):
-    post_id: UInt16
-```
-
-An old button with `post_id=123456` is stored as the four bytes `00 01 e2 40`. The new schema reads only the first two, ignores the rest as trailing bytes, and returns `post_id=1`. No error is raised, and the bot may act on the wrong post.
 
 ## Inspection and Debugging
 
@@ -943,40 +976,6 @@ print(vote2.option)    # 3
 
 # Print schema info to stdout
 Vote.describe()
-```
-
-## Low Level API
-
-Direct binary packing and unpacking functions in `tgpack.primitives` when you want manual byte control without defining a schema class:
-
-```python
-from tgpack.primitives import (pack_bitflags, pack_bool, pack_fixed_string,
-                               pack_float32, pack_int8, pack_many, pack_string,
-                               pack_uint8, pack_uint16, pack_uint32,
-                               pack_varint, unpack_bitflags, unpack_bool,
-                               unpack_fixed_string, unpack_float32,
-                               unpack_int8, unpack_string, unpack_uint8,
-                               unpack_uint16, unpack_uint32, unpack_varint)
-
-# Pack multiple values into one buffer
-data = pack_many(
-    (pack_uint8, 0x01),    # 1 byte
-    (pack_uint16, 1000),   # 2 bytes
-    (pack_bool, True),     # 1 byte
-    (pack_string, "hello") # 1 + 5 bytes
-)
-# Total: 10 bytes
-
-# Unpack sequentially with offset tracking
-val, offset = unpack_uint8(data, 0)        # val=1, offset=1
-val2, offset = unpack_uint16(data, offset) # val2=1000, offset=3
-flag, offset = unpack_bool(data, offset)   # flag=True, offset=4
-text, offset = unpack_string(data, offset) # text="hello", offset=10
-
-# Bitflags
-flags = pack_bitflags(read=True, write=False, execute=True)
-result, _ = unpack_bitflags(flags, ["read", "write", "execute"])
-# {"read": True, "write": False, "execute": True}
 ```
 
 ## Encodings
@@ -1025,6 +1024,40 @@ b85_str = encode_base85(raw)     # "0RSoi"
 raw_b85 = decode_base85(b85_str) # b'\x01\x00*\x01'
 hex_str = encode_hex(raw)        # "01002a01"
 raw_hex = decode_hex(hex_str)    # b'\x01\x00*\x01'
+```
+
+## Low Level API
+
+Direct binary packing and unpacking functions in `tgpack.primitives` when you want manual byte control without defining a schema class:
+
+```python
+from tgpack.primitives import (pack_bitflags, pack_bool, pack_fixed_string,
+                               pack_float32, pack_int8, pack_many, pack_string,
+                               pack_uint8, pack_uint16, pack_uint32,
+                               pack_varint, unpack_bitflags, unpack_bool,
+                               unpack_fixed_string, unpack_float32,
+                               unpack_int8, unpack_string, unpack_uint8,
+                               unpack_uint16, unpack_uint32, unpack_varint)
+
+# Pack multiple values into one buffer
+data = pack_many(
+    (pack_uint8, 0x01),    # 1 byte
+    (pack_uint16, 1000),   # 2 bytes
+    (pack_bool, True),     # 1 byte
+    (pack_string, "hello") # 1 + 5 bytes
+)
+# Total: 10 bytes
+
+# Unpack sequentially with offset tracking
+val, offset = unpack_uint8(data, 0)        # val=1, offset=1
+val2, offset = unpack_uint16(data, offset) # val2=1000, offset=3
+flag, offset = unpack_bool(data, offset)   # flag=True, offset=4
+text, offset = unpack_string(data, offset) # text="hello", offset=10
+
+# Bitflags
+flags = pack_bitflags(read=True, write=False, execute=True)
+result, _ = unpack_bitflags(flags, ["read", "write", "execute"])
+# {"read": True, "write": False, "execute": True}
 ```
 
 ## Security

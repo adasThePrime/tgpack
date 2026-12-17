@@ -292,7 +292,7 @@ class _IntField(Field):
         if isinstance(value, bool) or not isinstance(value, int):
             raise ValidationError(f"Expected int, got {type(value).__name__}")
         if value < self._lo or value > self._hi:
-            raise ValidationError(f"Value out of range [{self._lo}, {self._hi}]")
+            raise ValidationError(f"Value out of range {self._lo} to {self._hi}")
 
 
     def write(self, buf: Buffer, value: int) -> None:
@@ -449,7 +449,7 @@ def _read_varint(reader: Reader) -> int:
     Raises
     ------
     UnpackError
-        If the varint exceeds 32-bit maximum.
+        If the varint is overlong, truncated, or exceeds 32-bit maximum.
     """
     result = 0
     shift = 0
@@ -457,6 +457,8 @@ def _read_varint(reader: Reader) -> int:
         if shift > 28:
             raise UnpackError("VarInt exceeds 32-bit maximum")
         byte = reader.read_byte()
+        if shift > 0 and byte == 0:
+            raise UnpackError("Overlong VarInt encoding")
         result |= (byte & 0x7F) << shift
         if not (byte & 0x80):
             if result > 0xFFFFFFFF:
@@ -629,7 +631,7 @@ class SVarInt(Field):
         value : Any
             Value to validate.
 
-        Parameters
+        Raises
         ----------
         ValidationError
             If the value is not an integer or falls outside the signed 32-bit range.
@@ -1335,7 +1337,7 @@ class _EnumField(Field):
             )
         if value < self._lo or value > self._hi:
             raise ValidationError(
-                f"Value {value} out of range [{self._lo}, {self._hi}] "
+                f"Value {value} out of range {self._lo} to {self._hi} "
                 f"for {type(self).__name__}"
             )
 
@@ -1911,12 +1913,12 @@ class BitStruct(Field):
         cls, spec: tuple[str, int] | tuple[tuple[str, int], ...]
     ) -> type[BitStruct]:
         """
-        Create a ``BitStruct``type from ``(name, bit_width)`` pairs.
+        Create a ``BitStruct`` type from ``(name, bit_width)`` pairs.
 
         Parameters
         ----------
         spec : tuple[str, int] | tuple[tuple[str, int], ...]
-            One or more ``(name, bits)`` tuples where *name* is a unique non-empty 
+            One or more ``(name, bits)`` tuples where *name* is a unique non-empty
             string and *bits* is an ``int`` between ``1`` and ``32``.
 
         Returns
@@ -2186,6 +2188,218 @@ class Timestamp32(Field):
         """
         (ts,) = struct.unpack("!I", reader.read(4))
         return datetime.fromtimestamp(ts, tz=timezone.utc)
+
+
+class Array(Field):
+    """
+    Variable-length list of homogeneous items with a VarInt length prefix.
+
+    Supports both unbounded ``Array[T]`` and bounded ``Array[T, max_len]`` forms:
+
+    - ``Array[UInt8]`` - any number of ``UInt8`` items
+    - ``Array[UInt8, 8]`` - up to 8 ``UInt8`` items (enables ``fits()``)
+
+    Accepts ``list`` or ``tuple`` on input and returns a ``list`` on unpack.
+    """
+
+    _inner_cls: type[Field] | None = None
+    _inner: Field
+    _max_len: int | None = None
+    _requires_params: bool = True
+
+    @classmethod
+    @functools.lru_cache(maxsize=256)
+    def _build_type(
+        cls, inner: type[Field], max_len: int | None
+    ) -> type[Array]:
+        """
+        Construct and cache a configured ``Array`` subclass.
+
+        Parameters
+        ----------
+        inner : type[Field]
+            Validated inner :class:`Field` subclass.
+        max_len : int | None
+            Validated maximum item count, or ``None`` if unbounded.
+
+        Returns
+        -------
+        type[Array]
+            A new ``Array`` subclass configured for *inner* and *max_len*.
+        """
+        inner_inst = inner()
+        if max_len is None:
+            mx: int | float = float("inf")
+            label = inner.__name__
+        elif max_len == 0:
+            mx = 1
+            label = f"{inner.__name__}, 0"
+        elif inner_inst.max_size == float("inf"):
+            mx = float("inf")
+            label = f"{inner.__name__}, {max_len}"
+        else:
+            mx = _varint_size(max_len) + max_len * inner_inst.max_size
+            label = f"{inner.__name__}, {max_len}"
+
+        ns: dict[str, Any] = {
+            "_inner_cls": inner,
+            "_inner": inner_inst,
+            "_max_len": max_len,
+            "_requires_params": False,
+            "min_size": 1,
+            "max_size": mx
+        }
+        return type(f"Array[{label}]", (cls,), ns)
+
+
+    @classmethod
+    def __class_getitem__(
+        cls, spec: type[Field] | tuple[type[Field], int]
+    ) -> type[Array]:
+        """
+        Create an ``Array`` type for *spec*.
+
+        Parameters
+        ----------
+        spec : type[Field] | tuple[type[Field], int]
+            Either ``FieldType`` or ``(FieldType, max_len)``.
+
+        Returns
+        -------
+        type[Array]
+            A configured ``Array`` subclass.
+
+        Raises
+        ------
+        TypeError
+            If the inner type is not a parameterized ``Field`` subclass, or *max_len* is
+            not an ``int``.
+        ValueError
+            If *max_len* is outside range 0 to 4,294,967,295.
+        """
+        max_len: int | None = None
+        if isinstance(spec, tuple):
+            if len(spec) != 2:
+                raise TypeError("Array[...] expects Array[T] or Array[T, max_len]")
+            inner, max_len = spec
+            if isinstance(max_len, bool) or not isinstance(max_len, int):
+                raise TypeError(
+                    f"Array[...] max_len must be int, got {type(max_len).__name__}"
+                )
+            if max_len < 0 or max_len > 0xFFFFFFFF:
+                raise ValueError(
+                    f"Array[...] max_len must be in range 0 to 4,294,967,295, got {max_len}"
+                )
+        else:
+            inner = spec
+
+        if not (isinstance(inner, type) and issubclass(inner, Field)):
+            raise TypeError(f"Array[...] requires a Field subclass, got {inner!r}")
+        if getattr(inner, "_requires_params", False):
+            raise TypeError(
+                f"Array[...] inner field {inner.__name__} must be parameterized"
+            )
+        return cls._build_type(inner, max_len)
+
+
+    def validate(self, value: Any) -> None:
+        """
+        Validate a sequence of items against length and inner-field constraints.
+
+        Parameters
+        ----------
+        value : Any
+            Value to validate.
+
+        Raises
+        ------
+        ValidationError
+            If *value* is not a ``list``/``tuple``, exceeds ``max_len``, or any element
+            fails inner validation.
+        """
+        if not isinstance(value, (list, tuple)):
+            raise ValidationError(
+                f"Expected list or tuple, got {type(value).__name__}"
+            )
+        if self._max_len is not None and len(value) > self._max_len:
+            raise ValidationError(
+                f"Array length {len(value)} exceeds maximum {self._max_len}"
+            )
+        for item in value:
+            self._inner.validate(item)
+
+
+    def write(self, buf: Buffer, value: list[Any] | tuple[Any, ...]) -> None:
+        """
+        Serialize the length prefix and each item into *buf*.
+
+        Parameters
+        ----------
+        buf : Buffer
+            Target buffer.
+        value : list[Any] | tuple[Any, ...]
+            Sequence of items to serialize.
+
+        Raises
+        ------
+        ValidationError
+            If the length exceeds 32-bit VarInt range.
+        """
+        _write_varint(buf, len(value))
+        for item in value:
+            self._inner.write(buf, item)
+
+
+    def read(self, reader : Reader) -> list[Any]:
+        """
+        Deserialize a length-prefixed list of items from *reader*.
+
+        Parameters
+        ----------
+        reader : Reader
+            Source reader.
+
+        Returns
+        -------
+        list[Any]
+            Deserialized list of items.
+
+        Raises
+        ------
+        UnpackError
+            If the length exceeds ``max_len`` or bytes are truncated/malformed.
+        """
+        count = _read_varint(reader)
+        if self._max_len is not None and count > self._max_len:
+            raise UnpackError(
+                f"Array length {count} exceeds maximum {self._max_len}"
+            )
+        return [self._inner.read(reader) for _ in range(count)]
+
+
+    def size_of(self, value: list[Any] | tuple[Any, ...]) -> int:
+        """
+        Exact packed byte size of *value*.
+
+        Parameters
+        ----------
+        value : list[Any] | tuple[Any, ...]
+            Sequence of items to measure.
+
+        Returns
+        -------
+        int
+            Total byte size including the VarInt length prefix.
+
+        Raises
+        ------
+        ValidationError
+            If *value* fails validation.
+        """
+        self.validate(value)
+        return _varint_size(len(value)) + sum(
+            self._inner.size_of(item) for item in value
+        )
 
 
 def _create_field_instance(field_type: type[Field] | Field) -> Field:

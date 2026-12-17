@@ -13,11 +13,11 @@ from __future__ import annotations
 import struct
 import uuid
 from datetime import datetime, timezone
-from typing import Any
+from typing import Any, Callable
 
 
 def _as_byte_view(
-    data: bytes | bytearray | memoryview,
+    data: bytes | bytearray | memoryview
 ) -> bytes | bytearray | memoryview:
     """
     Normalize a ``memoryview`` with non-byte format to a byte view.
@@ -31,9 +31,12 @@ def _as_byte_view(
     -------
     bytes | bytearray | memoryview
         The original buffer, or a byte-oriented view/copy if *data* is a ``memoryview``
-        whose ``itemsize != 1`` or ``format != "B"``.
+        whose ``itemsize != 1``, ``format != "B"``, or is non-contiguous (copied
+        via ``tobytes()``).
     """
-    if isinstance(data, memoryview) and (data.itemsize != 1 or data.format != "B"):
+    if isinstance(data, memoryview) and (
+        data.itemsize != 1 or data.format != "B" or not data.c_contiguous
+    ):
         return data.cast("B") if data.c_contiguous else data.tobytes()
     return data
 
@@ -684,9 +687,13 @@ def pack_fixed_string(value: str, size: int) -> bytes:
 
     Raises
     ------
+    TypeError
+        If *value* is not a ``str``.
     ValueError
         If the UTF-8 encoding exceeds *size* bytes.
     """
+    if not isinstance(value, str):
+        raise TypeError(f"Expected str, got {type(value).__name__}")
     encoded = value.encode("utf-8")
     if len(encoded) > size:
         raise ValueError(
@@ -1278,6 +1285,115 @@ def unpack_timestamp32(
     return datetime.fromtimestamp(ts, tz=timezone.utc), end
 
 
+def pack_array(
+    values: list[Any] | tuple[Any, ...],
+    pack_item: Callable[[Any], bytes],
+    *,
+    max_len: int | None = None
+) -> bytes:
+    """
+    Pack a sequence of items with a VarInt length prefix.
+
+    Parameters
+    ----------
+    values : list[Any] | tuple[Any, ...]
+        Sequence of items to pack.
+    pack_item : callable
+        Item packer function ``(item) -> bytes`` (e.g. :func:`pack_uint8`).
+    max_len : int, optional
+        Optional maximum allowed item count in range 0 to 4,294,967,295.
+
+    Returns
+    -------
+    bytes
+        VarInt length prefix followed by the packed items.
+
+    Raises
+    ------
+    TypeError
+        If *values* is not a ``list``/``tuple``, *pack_item* is not callable, or
+        *max_len* is not an ``int`` (or is a ``bool``).
+    ValueError
+        If *max_len* is out of range or ``len(values) > max_len``.
+    """
+    if not isinstance(values, (list, tuple)):
+        raise TypeError(f"Expected list or tuple, got {type(values).__name__}")
+    if not callable(pack_item):
+        raise TypeError(f"pack_item must be callable, got {type(pack_item).__name__}")
+    if max_len is not None:
+        if isinstance(max_len, bool) or not isinstance(max_len, int):
+            raise TypeError(f"max_len must be int, got {type(max_len).__name__}")
+        if max_len < 0 or max_len > 0xFFFFFFFF:
+            raise ValueError(
+                f"max_len must be in range 0 to 4,294,967,295, got {max_len}"
+            )
+        if len(values) > max_len:
+            raise ValueError(
+                f"Array length {len(values)} exceeds maximum {max_len}"
+            )
+    return pack_varint(len(values)) + b"".join(pack_item(item) for item in values)
+
+
+def unpack_array(
+    data: bytes | bytearray | memoryview,
+    unpack_item: Callable[[bytes | bytearray | memoryview, int], tuple[Any, int]],
+    offset: int = 0,
+    *,
+    max_len: int | None = None
+) -> tuple[list[Any], int]:
+    """
+    Unpack a VarInt length-prefixed sequence of items from *data* at *offset*.
+
+    Parameters
+    ----------
+    data : bytes | bytearray | memoryview
+        Source buffer.
+    unpack_item : callable
+        Item unpacker function ``(data, offset) -> (item, new_offset)``
+        (e.g. :func:`unpack_uint8`).
+    offset : int, optional
+        Starting byte offset (default ``0``).
+    max_len : int, optional
+        Optional maximum allowed item count in range 0 to 4,294,967,295.
+
+    Returns
+    -------
+    tuple[list[Any], int]
+        ``(items, new_offset)``.
+
+    Raises
+    ------
+    TypeError
+        If *unpack_item* is not callable or *max_len* is not an ``int``.
+    ValueError
+        If *max_len* is out of range, the count exceeds *max_len*, *offset* is negative,
+        the buffer is truncated/malformed, or *unpack_item* does not advance the buffer
+        position.
+    """
+    if not callable(unpack_item):
+        raise TypeError(
+            f"unpack_item must be callable, got {type(unpack_item).__name__}"
+        )
+    if max_len is not None:
+        if isinstance(max_len, bool) or not isinstance(max_len, int):
+            raise TypeError(f"max_len must be int, got {type(max_len).__name__}")
+        if max_len < 0 or max_len > 0xFFFFFFFF:
+            raise ValueError(
+                f"max_len must be in range 0 to 4,294,967,295, got {max_len}"
+            )
+    count, pos = unpack_varint(data, offset)
+    if max_len is not None and count > max_len:
+        raise ValueError(f"Array length {count} exceeds maximum {max_len}")
+    items: list[Any] = []
+    for _ in range(count):
+        item, new_pos = unpack_item(data, pos)
+        if new_pos <= pos:
+            raise ValueError("unpack_item must advance buffer position")
+        pos = new_pos
+        items.append(item)
+    return items, pos
+
+
 def pack_many(*items: tuple) -> bytes:
     """
     Pack multiple values by calling their pack functions.
@@ -1293,6 +1409,11 @@ def pack_many(*items: tuple) -> bytes:
     bytes
         Concatenated packed bytes.
 
+    Raises
+    ------
+    TypeError
+        If any item is not a non-empty tuple whose first element is callable.
+
     Examples
     --------
     >>> data = pack_many(
@@ -1303,7 +1424,16 @@ def pack_many(*items: tuple) -> bytes:
     """
     parts: list[bytes] = []
     for item in items:
+        if not isinstance(item, tuple) or not item:
+            raise TypeError(
+                "Each item in pack_many must be a non-empty (pack_func, *args) tuple"
+            )
         func = item[0]
+        if not callable(func):
+            raise TypeError(
+                "First element of pack_many item must be callable, "
+                f"got {type(func).__name__}"
+            )
         args = item[1:]
         parts.append(func(*args))
     return b"".join(parts)

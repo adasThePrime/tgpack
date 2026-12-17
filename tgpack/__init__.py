@@ -37,10 +37,10 @@ from .encoding import (CALLBACK_DATA_MAX_BYTES, binary_capacity, check_size,
 from .exceptions import (HandlerNotFoundError, PackError, PrefixConflictError,
                          SchemaError, SizeLimitError, TgPackError, UnpackError,
                          ValidationError)
-from .fields import (MISSING, UUID, BitFlags, Bits, BitStruct, Bool, Enum8,
-                     Enum16, Field, FieldInfo, FieldSpec, FixedBytes, FixedStr,
-                     Float16, Float32, Int8, Int16, Int32, Int64, Maybe,
-                     RawBytes, Str, SVarInt, Timestamp32, UInt8, UInt16,
+from .fields import (MISSING, UUID, Array, BitFlags, Bits, BitStruct, Bool,
+                     Enum8, Enum16, Field, FieldInfo, FieldSpec, FixedBytes,
+                     FixedStr, Float16, Float32, Int8, Int16, Int32, Int64,
+                     Maybe, RawBytes, Str, SVarInt, Timestamp32, UInt8, UInt16,
                      UInt32, UInt64, VarInt, custom_type, field)
 from .registry import CallbackRouter
 from .schema import CallbackData
@@ -103,6 +103,7 @@ __all__ = [
     "BitStruct",
     "UUID",
     "Timestamp32",
+    "Array",
     "custom_type",
     # Schema
     "CallbackData",
