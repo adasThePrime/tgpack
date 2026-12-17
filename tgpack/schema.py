@@ -98,7 +98,7 @@ def _decode_prefix(reader: Reader) -> int:
     Raises
     ------
     UnpackError
-        If the prefix exceeds 3 bytes.
+        If the prefix is overlong, truncated, or exceeds 3 bytes.
     """
     result = 0
     shift = 0
