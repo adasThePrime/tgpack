@@ -81,3 +81,14 @@ class PrefixConflictError(TgPackError):
     message : str
         Description including the conflicting prefix and schema names.
     """
+
+
+class HandlerNotFoundError(UnpackError):
+    """
+    Raised when a decoded schema has no handler registered in a router.
+
+    Paraeters
+    ---------
+    message : str
+        Description including the schema name lacking a handler.
+    """
