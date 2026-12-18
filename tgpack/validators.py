@@ -91,8 +91,10 @@ class EmailValidator:
     def __init__(self, *, allow_idn: bool = True) -> None:
         self._allow_idn = allow_idn
 
+
     def __repr__(self) -> str:
         return f"EmailValidator(allow_idn={self._allow_idn})"
+
 
     def __call__(self, value: Any) -> None:
         """
@@ -129,6 +131,7 @@ class EmailValidator:
         except UnicodeError as exc:
             raise ValidationError("Invalid email domain") from exc
 
+
     def parse(self, value: str) -> dict[str, str]:
         """
         Validate and parse an email address.
@@ -152,6 +155,7 @@ class EmailValidator:
         display_name, addr = parseaddr(value)
         local, domain = addr.rsplit("@", 1)
         return {"local": local, "domain": domain, "display_name": display_name}
+
 
     def normalize(self, value: str, *, encoding: str = "punycode") -> str:
         """
@@ -241,6 +245,7 @@ class UrlValidator:
     """
 
     __slots__ = ("_schemes", "_allow_idn")
+    
     _PCT_NON_ASCII_RE = re.compile(r"(?:%[89A-Fa-f][0-9A-Fa-f])+")
 
     def __init__(

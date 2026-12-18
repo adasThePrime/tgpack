@@ -344,7 +344,8 @@ class CallbackRouter:
     def unpack(
         self,
         data: str | bytes | bytearray | memoryview,
-        *, encoding: str | None = None
+        *,
+        encoding: str | None = None
     ) -> CallbackData:
         """
         Decode and route callback data to the correct schema.
@@ -425,7 +426,10 @@ class CallbackRouter:
 
 
     def try_unpack(
-        self, data: str | bytes | bytearray | memoryview, *, encoding: str | None = None
+        self,
+        data: str | bytes | bytearray | memoryview,
+        *,
+        encoding: str | None = None
     ) -> CallbackData | None:
         """
         Try to unpack, returning ``None`` on :class:`~tgpack.exceptions.TgPackError`.

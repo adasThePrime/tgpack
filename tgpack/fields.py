@@ -196,7 +196,7 @@ class FieldInfo:
         name: str,
         field: Field,
         default: Any = MISSING,
-        validators: list[Callable] | None = None,
+        validators: list[Callable] | None = None
     ) -> None:
         self.name = name
         self.field = field
@@ -259,7 +259,12 @@ class _IntField(Field):
     __slots__ = ("_fmt", "_struct", "_size", "_signed", "_lo", "_hi", "min_size",
                  "max_size")
 
-    def __init__(self, fmt: str, size: int, signed: bool) -> None:
+    def __init__(
+        self,
+        fmt: str,
+        size: int,
+        signed: bool
+    ) -> None:
         self._fmt = f"!{fmt}"
         self._struct = struct.Struct(self._fmt)
         self._size = size
@@ -602,6 +607,8 @@ class VarInt(Field):
     Uses 1-5 bytes depending on magnitude.
     """
 
+    __slots__ = ()
+
     min_size: int = 1
     max_size: int = 5
 
@@ -687,6 +694,8 @@ class SVarInt(Field):
     Encodes small negative and positive integers compactly: 0, -1, 1 each take 1 byte
     (up to 5 bytes for -2,147,483,648 to 2,147,483,647).
     """
+
+    __slots__ = ()
 
     min_size: int = 1
     max_size: int = 5
@@ -793,6 +802,8 @@ class Bool(Field):
 
     Accepts both ``bool`` and ``int`` types on input.
     """
+
+    __slots__ = ()
 
     min_size: int = 1
     max_size: int = 1
@@ -972,6 +983,8 @@ class Str(Field):
     >>> short: Str[32]       # max 32 UTF-8 bytes
     """
 
+    __slots__ = ()
+
     min_size: int = 1
     max_size: int | float = float("inf")
 
@@ -1009,9 +1022,10 @@ class Str(Field):
                 f"Str[...] size must be in range 0 to 4,294,967,295, got {max_bytes}"
             )
         ns: dict[str, Any] = {
+            "__slots__": (),
             "_max_bytes": max_bytes,
             "min_size": 1,
-            "max_size": _varint_size(max_bytes) + max_bytes,
+            "max_size": _varint_size(max_bytes) + max_bytes
         }
         return type(f"Str[{max_bytes}]", (cls,), ns)
 
@@ -1131,6 +1145,8 @@ class FixedStr(Field):
     >>> code: FixedStr[4]    # exactly 4 bytes
     """
 
+    __slots__ = ()
+
     _size: int = 0
     _requires_params: bool = True
 
@@ -1164,6 +1180,7 @@ class FixedStr(Field):
         if size <= 0:
             raise ValueError(f"FixedStr[...] size must be > 0, got {size}")
         ns: dict[str, Any] = {
+            "__slots__": (),
             "_size": size,
             "_requires_params": False,
             "min_size": size,
@@ -1251,6 +1268,8 @@ class FixedStr(Field):
 class RawBytes(Field):
     """Variable-length byte sequence with varint length prefix."""
 
+    __slots__ = ()
+
     min_size: int = 1
     max_size: int | float = float("inf")
 
@@ -1314,6 +1333,8 @@ class FixedBytes(Field):
     Must be parameterized: ``FixedBytes[size]``.
     """
 
+    __slots__ = ()
+
     _size: int = 0
     _requires_params: bool = True
 
@@ -1347,6 +1368,7 @@ class FixedBytes(Field):
         if size <= 0:
             raise ValueError(f"FixedBytes[...] size must be > 0, got {size}")
         ns: dict[str, Any] = {
+            "__slots__": (),
             "_size": size,
             "_requires_params": False,
             "min_size": size,
@@ -1425,7 +1447,12 @@ class _EnumField(Field):
     __slots__ = ("_enum_cls", "_fmt", "_struct", "_size", "_lo", "_hi", "_value_map",
                  "min_size", "max_size")
 
-    def __init__(self, enum_cls: type[IntEnum], fmt: str, size: int) -> None:
+    def __init__(
+        self,
+        enum_cls: type[IntEnum],
+        fmt: str,
+        size: int
+    ) -> None:
         self._enum_cls = enum_cls
         self._fmt = f"!{fmt}"
         self._struct = struct.Struct(self._fmt)
@@ -1532,6 +1559,8 @@ class Enum8(Field):
     >>> color: Enum8[Color]
     """
 
+    __slots__ = ()
+
     _requires_params: bool = True
 
     @classmethod
@@ -1590,6 +1619,8 @@ class Enum16(Field):
     >>> status: Enum16[Status]
     """
 
+    __slots__ = ()
+
     _requires_params: bool = True
 
     @classmethod
@@ -1646,6 +1677,8 @@ class Maybe(Field):
     Must be parameterized: ``Maybe[UInt32]``.
     """
 
+    __slots__ = ()
+
     _inner_cls: type[Field] | None = None
     _requires_params: bool = True
 
@@ -1682,6 +1715,7 @@ class Maybe(Field):
             )
         inner_inst = inner()
         ns: dict[str, Any] = {
+            "__slots__": (),
             "_inner_cls": inner,
             "_inner": inner_inst,
             "_requires_params": False,
@@ -1764,6 +1798,8 @@ class BitFlags(Field):
     >>> perms: BitFlags["read", "write", "exec"]
     """
 
+    __slots__ = ()
+
     _flag_names: tuple[str, ...] = ()
     _requires_params: bool = True
 
@@ -1802,6 +1838,7 @@ class BitFlags(Field):
         if len(set(names)) != len(names):
             raise ValueError("BitFlags[...] flag names must be unique")
         ns: dict[str, Any] = {
+            "__slots__": (),
             "_flag_names": names,
             "_requires_params": False,
             "min_size": 1,
@@ -1899,6 +1936,8 @@ class Bits(Field):
     Must be parameterized with a bit width 1 to 64: ``Bits[4]``
     """
 
+    __slots__ = ()
+
     _bit_width: int = 0
     _max_val: int = 0
     _requires_params: bool = True
@@ -1932,6 +1971,7 @@ class Bits(Field):
             raise ValueError(f"Bits[...] width must be 1 to 64, got {width}")
         nbytes = (width + 7) // 8
         ns: dict[str, Any] = {
+            "__slots__": (),
             "_bit_width": width,
             "_max_val": (1 << width) - 1,
             "_requires_params": False,
@@ -2014,6 +2054,8 @@ class BitStruct(Field):
         settings: BitStruct[("mode", 3), ("active", 1), ("level", 4)] # 1 byte
     """
 
+    __slots__ = ()
+
     _layout: tuple[tuple[str, int], ...] = ()
     _total_bits: int = 0
     _requires_params: bool = True
@@ -2044,6 +2086,7 @@ class BitStruct(Field):
             bit_specs.append((name, offset, (1 << width) - 1, width))
             offset += width
         ns: dict[str, Any] = {
+            "__slots__": (),
             "_layout": items,
             "_layout_map": layout_map,
             "_layout_keys": frozenset(layout_map),
@@ -2215,6 +2258,8 @@ class BitStruct(Field):
 class UUID(Field):
     """128-bit UUID stored as 16 raw bytes (:class:`uuid.UUID`)."""
 
+    __slots__ = ()
+
     min_size: int = 16
     max_size: int = 16
 
@@ -2275,8 +2320,11 @@ class Timestamp32(Field):
     :class:`datetime.datetime` (whole-second precision) on unpack.
     """
 
+    __slots__ = ()
+
     min_size: int = 4
     max_size: int = 4
+
     _struct: struct.Struct = struct.Struct("!I")
 
     def validate(self, value: Any) -> None:
@@ -2291,7 +2339,8 @@ class Timestamp32(Field):
         Raises
         ------
         ValidationError
-            If *value* is not a timezone-aware ``datetime`` or its epoch is out of range.
+            If *value* is not a timezone-aware ``datetime`` or its epoch is out of
+            range.
         """
         if not isinstance(value, datetime):
             raise ValidationError(f"Expected datetime, got {type(value).__name__}")
@@ -2357,6 +2406,8 @@ class Array(Field):
     Accepts ``list`` or ``tuple`` on input and returns a ``list`` on unpack.
     """
 
+    __slots__ = ()
+
     _inner_cls: type[Field] | None = None
     _inner: Field
     _max_len: int | None = None
@@ -2397,6 +2448,7 @@ class Array(Field):
             label = f"{inner.__name__}, {max_len}"
 
         ns: dict[str, Any] = {
+            "__slots__": (),
             "_inner_cls": inner,
             "_inner": inner_inst,
             "_max_len": max_len,

@@ -57,6 +57,7 @@ def _validate_field_value(fi: FieldInfo, value: Any) -> None:
         for v in fi.validators:
             v(value)
 
+
 def encode_prefix(prefix: int) -> bytes:
     """
     Encode a schema prefix as a 1-3 byte VarInt.

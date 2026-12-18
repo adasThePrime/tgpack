@@ -38,6 +38,7 @@ _B64_PAD: tuple[str, ...] = ("", "===", "==", "=")
 _default_encoding: str = "base64"
 
 
+
 def __getattr__(name: str) -> Any:
     if name == "BINARY_CAPACITY":
         warnings.warn(
@@ -91,8 +92,7 @@ def binary_capacity(encoding: str | None = None) -> int:
     Parameters
     ----------
     encoding : str, optional
-        One of :data:`SUPPORTED_ENCODINGS`. Defaults to
-        :func:`get_default_encoding`.
+        One of :data:`SUPPORTED_ENCODINGS`. Defaults to :func:`get_default_encoding`.
 
     Returns
     -------
@@ -246,8 +246,7 @@ def encode(data: bytes, encoding: str | None = None) -> str:
     data : bytes
         Raw binary data.
     encoding : str, optional
-        One of :data:`SUPPORTED_ENCODINGS`. Defaults to
-        :func:`get_default_encoding`.
+        One of :data:`SUPPORTED_ENCODINGS`. Defaults to :func:`get_default_encoding`.
 
     Returns
     -------
