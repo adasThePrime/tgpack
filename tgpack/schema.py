@@ -22,7 +22,7 @@ from __future__ import annotations
 
 import sys
 from enum import IntEnum
-from typing import Any, ClassVar, TypeVar
+from typing import Any, ClassVar, TypeVar, get_origin
 
 from .buffer import Buffer, Reader
 from .encoding import (CALLBACK_DATA_MAX_BYTES, check_size, decode_base64,
@@ -56,7 +56,6 @@ def _validate_field_value(fi: FieldInfo, value: Any) -> None:
     if not (isinstance(fi.field, Maybe) and value is None):
         for v in fi.validators:
             v(value)
-
 
 def encode_prefix(prefix: int) -> bytes:
     """
@@ -100,12 +99,28 @@ def decode_prefix(reader: Reader) -> int:
     UnpackError
         If the prefix is overlong, truncated, or exceeds 3 bytes.
     """
-    result = 0
-    shift = 0
-    for _ in range(3):
-        byte = reader.read_byte()
+    data = reader._data
+    pos = reader._pos
+    n = len(data)
+    if pos >= n:
+        raise UnpackError(f"No bytes left at offset {pos}")
+    b = data[pos]
+    if b < 0x80:
+        reader._pos = pos + 1
+        return b
+    result = b & 0x7F
+    pos += 1
+    shift = 7
+    for _ in range(2):
+        if pos >= n:
+            raise UnpackError(f"No bytes left at offset {pos}")
+        byte = data[pos]
+        pos += 1
+        if byte == 0:
+            raise UnpackError("Overlong schema prefix")
         result |= (byte & 0x7F) << shift
         if not (byte & 0x80):
+            reader._pos = pos
             return result
         shift += 7
     raise UnpackError("Schema prefix exceeds 3 bytes")
@@ -135,11 +150,15 @@ class _CallbackMeta(type):
             cls._prefix_bytes = b""
             cls._fields = ()
             cls._field_names = ()
+            cls._field_name_set = frozenset()
             cls._field_map = {}
+            cls._reserved_names = frozenset(
+                k for k in namespace if not k.startswith("_")
+            )
             return cls
 
         if prefix is not None:
-            if not isinstance(prefix, int) or prefix < 0:
+            if isinstance(prefix, bool) or not isinstance(prefix, int) or prefix < 0:
                 raise SchemaError(f"prefix must be a non-negative int, got {prefix!r}")
             if prefix > 0xFFFF:
                 raise SchemaError("prefix must be <= 65,535 (fits in 1-3 VarInt bytes)")
@@ -172,6 +191,17 @@ class _CallbackMeta(type):
 
         all_fields: dict[str, FieldInfo] = dict(inherited)
 
+        for attr_name in namespace:
+            if attr_name in inherited and attr_name not in own_annotations:
+                raise SchemaError(
+                    f"In {name}: inherited field '{attr_name}' cannot be "
+                    f"overridden without a type annotation"
+                )
+
+        reserved_names: frozenset[str] = getattr(
+            CallbackData, "_reserved_names", frozenset()
+        )
+
         for attr_name, attr_type in own_annotations.items():
             if attr_name.startswith("_"):
                 continue
@@ -183,8 +213,18 @@ class _CallbackMeta(type):
                         f"In {name}: could not resolve annotation "
                         f"{attr_type!r} for field '{attr_name}'"
                     ) from exc
-            if not (isinstance(attr_type, type) and issubclass(attr_type, Field)):
+            if attr_type is ClassVar or get_origin(attr_type) is ClassVar:
                 continue
+            if not (isinstance(attr_type, type) and issubclass(attr_type, Field)):
+                raise SchemaError(
+                    f"In {name}: annotation {attr_type!r} for '{attr_name}' "
+                    f"is not a Field type (use ClassVar for class attributes)"
+                )
+            if attr_name in reserved_names:
+                raise SchemaError(
+                    f"In {name}: field name '{attr_name}' conflicts with a "
+                    f"CallbackData method"
+                )
 
             field_instance = _create_field_instance(attr_type)
 
@@ -198,6 +238,8 @@ class _CallbackMeta(type):
                 default = raw_default
 
             fi = FieldInfo(attr_name, field_instance, default, validators)
+            if fi.has_default:
+                _validate_field_value(fi, fi.default)
             all_fields[attr_name] = fi
 
         fields: list[FieldInfo] = list(all_fields.values())
@@ -215,6 +257,7 @@ class _CallbackMeta(type):
 
         cls._fields = tuple(fields)
         cls._field_names = tuple(fi.name for fi in fields)
+        cls._field_name_set = frozenset(cls._field_names)
         cls._field_map = {fi.name: fi for fi in fields}
         cls.__match_args__ = cls._field_names
 
@@ -275,6 +318,7 @@ class CallbackData(metaclass=_CallbackMeta):
     _prefix_bytes: ClassVar[bytes]
     _fields: ClassVar[tuple[FieldInfo, ...]]
     _field_names: ClassVar[tuple[str, ...]]
+    _field_name_set: ClassVar[frozenset[str]]
     _field_map: ClassVar[dict[str, FieldInfo]]
 
     def __init_subclass__(cls, prefix: int | None = None, **kwargs: Any) -> None:
@@ -282,9 +326,8 @@ class CallbackData(metaclass=_CallbackMeta):
 
 
     def __init__(self, **kwargs: Any) -> None:
-        valid = set(self._field_names)
-        extra = set(kwargs) - valid
-        if extra:
+        if not (kwargs.keys() <= self._field_name_set):
+            extra = kwargs.keys() - self._field_name_set
             raise TypeError(
                 f"{type(self).__name__}() got unexpected fields: "
                 f"{', '.join(sorted(extra))}"
@@ -299,7 +342,10 @@ class CallbackData(metaclass=_CallbackMeta):
                     f"{type(self).__name__}() missing required field "
                     f"'{fi.name}'"
                 )
-            _validate_field_value(fi, value)
+            fi.field.validate(value)
+            if fi.has_validators and not (fi.is_maybe and value is None):
+                for v in fi.validators:
+                    v(value)
             object.__setattr__(self, fi.name, value)
 
 
@@ -336,6 +382,37 @@ class CallbackData(metaclass=_CallbackMeta):
             (type(self),)
             + tuple(getattr(self, fi.name) for fi in self._fields)
         )
+
+
+    @classmethod
+    def _unpack_from_reader(cls: type[_T], reader: Reader) -> _T:
+        """
+        Deserialize schema fields from *reader* starting at its current position.
+
+        Assumes any schema prefix has already been consumed by the caller.
+
+        Parameters
+        ----------
+        reader : Reader
+            Source reader.
+
+        Returns
+        -------
+        CallbackData
+            A new instance of this schema class.
+        """
+        obj = object.__new__(cls)
+        data_len = len(reader._data)
+        for fi in cls._fields:
+            if fi.has_default and reader._pos >= data_len:
+                value = fi.default
+            else:
+                value = fi.field.read(reader)
+            if fi.has_validators and not (fi.is_maybe and value is None):
+                for v in fi.validators:
+                    v(value)
+            object.__setattr__(obj, fi.name, value)
+        return obj
 
 
     @classmethod
@@ -427,19 +504,7 @@ class CallbackData(metaclass=_CallbackMeta):
                     f"{cls.__name__}, got {prefix}"
                 )
     
-        kwargs: dict[str, Any] = {}
-        for fi in cls._fields:
-            if fi.has_default and reader.exhausted:
-                value = fi.default
-            else:
-                value = fi.field.read(reader)
-            _validate_field_value(fi, value)
-            kwargs[fi.name] = value
-
-        obj = object.__new__(cls)
-        for k, v in kwargs.items():
-            object.__setattr__(obj, k, v)
-        return obj
+        return cls._unpack_from_reader(reader)
 
 
     @classmethod
@@ -615,10 +680,10 @@ class CallbackData(metaclass=_CallbackMeta):
             Packed callback data as raw bytes.
         """
         buf = Buffer()
-        buf.write(self._prefix_bytes)
+        buf._buf.extend(self._prefix_bytes)
         for fi in self._fields:
             fi.field.write(buf, getattr(self, fi.name))
-        return buf.getvalue()
+        return bytes(buf._buf)
 
 
     def byte_size(self) -> int:

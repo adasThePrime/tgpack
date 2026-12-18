@@ -15,6 +15,17 @@ import uuid
 from datetime import datetime, timezone
 from typing import Any, Callable
 
+_STRUCT_B = struct.Struct("!B")
+_STRUCT_H = struct.Struct("!H")
+_STRUCT_I = struct.Struct("!I")
+_STRUCT_Q = struct.Struct("!Q")
+_STRUCT_b = struct.Struct("!b")
+_STRUCT_h = struct.Struct("!h")
+_STRUCT_i = struct.Struct("!i")
+_STRUCT_q = struct.Struct("!q")
+_STRUCT_e = struct.Struct("!e")
+_STRUCT_f = struct.Struct("!f")
+
 
 def _as_byte_view(
     data: bytes | bytearray | memoryview
@@ -30,27 +41,34 @@ def _as_byte_view(
     Returns
     -------
     bytes | bytearray | memoryview
-        The original buffer, or a byte-oriented view/copy if *data* is a ``memoryview``
-        whose ``itemsize != 1``, ``format != "B"``, or is non-contiguous (copied
-        via ``tobytes()``).
+        The original buffer, or a 1-D byte-oriented view/copy if *data* is a
+        ``memoryview`` whose ``ndim != 1``, ``itemsize != 1``, ``format != "B"``,
+        or is non-contiguous (copied via ``tobytes()``).
     """
     if isinstance(data, memoryview) and (
-        data.itemsize != 1 or data.format != "B" or not data.c_contiguous
+        data.ndim != 1
+        or data.itemsize != 1
+        or data.format != "B"
+        or not data.c_contiguous
     ):
-        return data.cast("B") if data.c_contiguous else data.tobytes()
+        return (
+            data.cast("B")
+            if (data.ndim == 1 and data.c_contiguous)
+            else data.tobytes()
+        )
     return data
 
 
 def _unpack_struct(
-    fmt: str, data: bytes | bytearray | memoryview, offset: int
+    st: struct.Struct, data: bytes | bytearray | memoryview, offset: int
 ) -> tuple[Any, int]:
     """
     Unpack a fixed-width struct value, rejecting negative/truncated offsets.
 
     Parameters
     ----------
-    fmt : str
-        Struct format string.
+    st : struct.Struct
+        Precompiled struct instance.
     data : bytes | bytearray | memoryview
         Source buffer.
     offset : int
@@ -65,10 +83,47 @@ def _unpack_struct(
     if offset < 0:
         raise ValueError(f"Offset must be >= 0, got {offset}")
     try:
-        (val,) = struct.unpack_from(fmt, data, offset)
+        (val,) = st.unpack_from(data, offset)
     except struct.error as exc:
-        raise ValueError(f"Truncated or invalid buffer: {exc}") from exc
-    return val, offset + struct.calcsize(fmt)
+        raise ValueError("Truncated or invalid buffer") from exc
+    return val, offset + st.size
+
+
+def _slice_exact(
+    data: bytes | bytearray | memoryview, offset: int, length: int
+) -> tuple[bytes, int]:
+    """
+    Slice *length* bytes starting at *offset* from *data*.
+
+    Parameters
+    ----------
+    data : bytes | bytearray | memoryview
+        Source buffer.
+    offset : int
+        Byte offset.
+    length : int
+        Number of bytes to slice.
+
+    Returns
+    -------
+    tuple[bytes, int]
+        ``(value, new_offset)``.
+
+    Raises
+    ------
+    ValueError
+        If *offset* is negative, *length* is negative, or the buffer is truncated.
+    """
+    data = _as_byte_view(data)
+    if offset < 0:
+        raise ValueError(f"Offset must be >= 0, got {offset}")
+    if length < 0 or offset + length > len(data):
+        raise ValueError(
+            f"Truncated buffer: need {length} bytes at offset {offset}, "
+            f"have {max(0, len(data) - offset)}"
+        )
+    end = offset + length
+    return bytes(data[offset:end]), end
 
 
 def pack_uint8(value: int) -> bytes:
@@ -85,7 +140,7 @@ def pack_uint8(value: int) -> bytes:
     bytes
         1-byte unsigned representation.
     """
-    return struct.pack("!B", value)
+    return _STRUCT_B.pack(value)
 
 
 def unpack_uint8(
@@ -106,7 +161,7 @@ def unpack_uint8(
     tuple[int, int]
         ``(value, new_offset)``.
     """
-    return _unpack_struct("!B", data, offset)
+    return _unpack_struct(_STRUCT_B, data, offset)
 
 
 def pack_uint16(value: int) -> bytes:
@@ -123,7 +178,7 @@ def pack_uint16(value: int) -> bytes:
     bytes
         2-byte big-endian representation.
     """
-    return struct.pack("!H", value)
+    return _STRUCT_H.pack(value)
 
 
 def unpack_uint16(
@@ -144,7 +199,7 @@ def unpack_uint16(
     tuple[int, int]
         ``(value, new_offset)``.
     """
-    return _unpack_struct("!H", data, offset)
+    return _unpack_struct(_STRUCT_H, data, offset)
 
 
 def pack_uint32(value: int) -> bytes:
@@ -161,7 +216,7 @@ def pack_uint32(value: int) -> bytes:
     bytes
         4-byte big-endian representation.
     """
-    return struct.pack("!I", value)
+    return _STRUCT_I.pack(value)
 
 
 def unpack_uint32(
@@ -182,7 +237,7 @@ def unpack_uint32(
     tuple[int, int]
         ``(value, new_offset)``.
     """
-    return _unpack_struct("!I", data, offset)
+    return _unpack_struct(_STRUCT_I, data, offset)
 
 
 def pack_uint64(value: int) -> bytes:
@@ -199,7 +254,7 @@ def pack_uint64(value: int) -> bytes:
     bytes
         8-byte big-endian representation.
     """
-    return struct.pack("!Q", value)
+    return _STRUCT_Q.pack(value)
 
 
 def unpack_uint64(
@@ -220,7 +275,7 @@ def unpack_uint64(
     tuple[int, int]
         ``(value, new_offset)``.
     """
-    return _unpack_struct("!Q", data, offset)
+    return _unpack_struct(_STRUCT_Q, data, offset)
 
 
 def pack_int8(value: int) -> bytes:
@@ -237,7 +292,7 @@ def pack_int8(value: int) -> bytes:
     bytes
         1-byte two's complement representation.
     """
-    return struct.pack("!b", value)
+    return _STRUCT_b.pack(value)
 
 
 def unpack_int8(
@@ -258,7 +313,7 @@ def unpack_int8(
     tuple[int, int]
         ``(value, new_offset)``.
     """
-    return _unpack_struct("!b", data, offset)
+    return _unpack_struct(_STRUCT_b, data, offset)
 
 
 def pack_int16(value: int) -> bytes:
@@ -275,7 +330,7 @@ def pack_int16(value: int) -> bytes:
     bytes
         2-byte big-endian two's complement.
     """
-    return struct.pack("!h", value)
+    return _STRUCT_h.pack(value)
 
 
 def unpack_int16(
@@ -296,7 +351,7 @@ def unpack_int16(
     tuple[int, int]
         ``(value, new_offset)``.
     """
-    return _unpack_struct("!h", data, offset)
+    return _unpack_struct(_STRUCT_h, data, offset)
 
 
 def pack_int32(value: int) -> bytes:
@@ -313,7 +368,7 @@ def pack_int32(value: int) -> bytes:
     bytes
         4-byte big-endian two's complement.
     """
-    return struct.pack("!i", value)
+    return _STRUCT_i.pack(value)
 
 
 def unpack_int32(
@@ -334,7 +389,7 @@ def unpack_int32(
     tuple[int, int]
         ``(value, new_offset)``.
     """
-    return _unpack_struct("!i", data, offset)
+    return _unpack_struct(_STRUCT_i, data, offset)
 
 
 def pack_int64(value: int) -> bytes:
@@ -351,7 +406,7 @@ def pack_int64(value: int) -> bytes:
     bytes
         8-byte big-endian two's complement.
     """
-    return struct.pack("!q", value)
+    return _STRUCT_q.pack(value)
 
 
 def unpack_int64(
@@ -372,7 +427,7 @@ def unpack_int64(
     tuple[int, int]
         ``(value, new_offset)``.
     """
-    return _unpack_struct("!q", data, offset)
+    return _unpack_struct(_STRUCT_q, data, offset)
 
 
 def pack_varint(value: int) -> bytes:
@@ -434,9 +489,12 @@ def unpack_varint(
     Raises
     ------
     ValueError
-        If the varint is truncated, overlong, or exceeds 4,294,967,295.
+        If *offset* is negative, or the varint is truncated, overlong, or exceeds
+        4,294,967,295.
     """
     data = _as_byte_view(data)
+    if offset < 0:
+        raise ValueError(f"Offset must be >= 0, got {offset}")
     result = 0
     shift = 0
     pos = offset
@@ -527,7 +585,7 @@ def pack_float16(value: float) -> bytes:
     bytes
         2-byte IEEE 754 half-precision.
     """
-    return struct.pack("!e", value)
+    return _STRUCT_e.pack(value)
 
 
 def unpack_float16(
@@ -548,7 +606,7 @@ def unpack_float16(
     tuple[float, int]
         ``(value, new_offset)``.
     """
-    return _unpack_struct("!e", data, offset)
+    return _unpack_struct(_STRUCT_e, data, offset)
 
 
 def pack_float32(value: float) -> bytes:
@@ -565,7 +623,7 @@ def pack_float32(value: float) -> bytes:
     bytes
         4-byte IEEE 754 single-precision.
     """
-    return struct.pack("!f", value)
+    return _STRUCT_f.pack(value)
 
 
 def unpack_float32(
@@ -586,44 +644,7 @@ def unpack_float32(
     tuple[float, int]
         ``(value, new_offset)``.
     """
-    return _unpack_struct("!f", data, offset)
-
-
-def _slice_exact(
-    data: bytes | bytearray | memoryview, offset: int, length: int
-) -> tuple[bytes, int]:
-    """
-    Slice *length* bytes starting at *offset* from *data*.
-
-    Parameters
-    ----------
-    data : bytes | bytearray | memoryview
-        Source buffer.
-    offset : int
-        Byte offset.
-    length : int
-        Number of bytes to slice.
-
-    Returns
-    -------
-    tuple[bytes, int]
-        ``(value, new_offset)``.
-
-    Raises
-    ------
-    ValueError
-        If *offset* is negative, *length* is negative, or the buffer is truncated.
-    """
-    data = _as_byte_view(data)
-    if offset < 0:
-        raise ValueError(f"Offset must be >= 0, got {offset}")
-    if length < 0 or offset + length > len(data):
-        raise ValueError(
-            f"Truncated buffer: need {length} bytes at offset {offset}, "
-            f"have {max(0, len(data) - offset)}"
-        )
-    end = offset + length
-    return bytes(data[offset:end]), end
+    return _unpack_struct(_STRUCT_f, data, offset)
 
 
 def pack_string(value: str) -> bytes:
@@ -878,7 +899,7 @@ def unpack_bitflags(
     ----------
     data : bytes | bytearray | memoryview
         Source buffer.
-    names : list[str]
+    names : list[str] | tuple[str, ...]
         Flag names in bit order (LSB first, up to 8 unique names).
     offset : int, optional
         Byte offset (default ``0``).
@@ -890,17 +911,23 @@ def unpack_bitflags(
 
     Raises
     ------
+    TypeError
+        If *names* is not a ``list`` or ``tuple`` of non-empty strings.
     ValueError
         If *names* has more than 8 items, contains duplicates, or unused high bits are
         non-zero.
     """
+    if not isinstance(names, (list, tuple)) or not all(
+        isinstance(n, str) and n for n in names
+    ):
+        raise TypeError("names must be a list or tuple of non-empty strings")
     if len(names) > 8:
         raise ValueError(f"unpack_bitflags supports up to 8 flags, got {len(names)}")
     if len(set(names)) != len(names):
         raise ValueError("Flag names must be unique")
     chunk, end = _slice_exact(data, offset, 1)
     byte = chunk[0]
-    if names and (byte >> len(names)):
+    if byte >> len(names):
         raise ValueError(f"BitFlags byte contains non-zero unused bits: 0x{byte:02x}")
     result = {name: bool(byte & (1 << i)) for i, name in enumerate(names)}
     return result, end
@@ -1022,7 +1049,7 @@ def unpack_bits(
     if isinstance(width, bool) or not isinstance(width, int):
         raise TypeError(f"width must be int, got {type(width).__name__}")
     if not (1 <= width <= 64):
-        raise ValueError(f"width must be in 1..64, got {width}")
+        raise ValueError(f"width must be in range 1 to 64, got {width}")
     nbytes = (width + 7) // 8
     chunk, end = _slice_exact(data, offset, nbytes)
     val = int.from_bytes(chunk, "big")
@@ -1055,10 +1082,13 @@ def _validate_bitstruct_layout(
         If *layout* is empty, not a list/tuple, or any entry is not
         ``(non_empty_str, int_bits)``.
     ValueError
-        If field names are duplicated or any bit width is outside range 1 to 32.
+        If *layout* is empty, field names are duplicated, or any bit width is outside
+        range 1 to 32.
     """
-    if not isinstance(layout, (list, tuple)) or len(layout) == 0:
-        raise TypeError("layout must be a non-empty sequence of (name, width) tuples")
+    if not isinstance(layout, (list, tuple)):
+        raise TypeError("layout must be a sequence of (name, width) tuples")
+    if len(layout) == 0:
+        raise ValueError("layout must not be empty")
     seen: set[str] = set()
     total_bits = 0
     items: list[tuple[str, int]] = []
@@ -1259,7 +1289,7 @@ def pack_timestamp32(value: datetime) -> bytes:
         raise ValueError(
             f"Timestamp32 epoch {raw_ts} out of range 0 to 4,294,967,295"
         )
-    return struct.pack("!I", int(raw_ts))
+    return _STRUCT_I.pack(int(raw_ts))
 
 
 def unpack_timestamp32(
@@ -1281,7 +1311,7 @@ def unpack_timestamp32(
         ``(utc_datetime, new_offset)`` with whole-second precision.
     """
     chunk, end = _slice_exact(data, offset, 4)
-    (ts,) = struct.unpack("!I", chunk)
+    (ts,) = _STRUCT_I.unpack(chunk)
     return datetime.fromtimestamp(ts, tz=timezone.utc), end
 
 
@@ -1381,6 +1411,7 @@ def unpack_array(
             raise ValueError(
                 f"max_len must be in range 0 to 4,294,967,295, got {max_len}"
             )
+    data = _as_byte_view(data)
     count, pos = unpack_varint(data, offset)
     if max_len is not None and count > max_len:
         raise ValueError(f"Array length {count} exceeds maximum {max_len}")

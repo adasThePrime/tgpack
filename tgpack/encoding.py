@@ -33,6 +33,8 @@ ENCODING_CAPACITIES: dict[str, int] = {
 }
 """Maximum raw byte count per encoding that fits in :data:`CALLBACK_DATA_MAX_BYTES`."""
 
+_B64_PAD: tuple[str, ...] = ("", "===", "==", "=")
+
 _default_encoding: str = "base64"
 
 
@@ -151,7 +153,7 @@ def decode_base64(text: str) -> bytes:
     >>> decode_base64('AQID')
     b'\\x01\\x02\\x03'
     """
-    padded = text + "=" * (-len(text) % 4)
+    padded = text + _B64_PAD[len(text) & 3]
     return base64.b64decode(padded, altchars=b"-_", validate=True)
 
 
@@ -285,6 +287,8 @@ def check_size(encoded: str, limit: int = CALLBACK_DATA_MAX_BYTES) -> bool:
     bool
         ``True`` if the string is between 1 and *limit* UTF-8 bytes.
     """
+    if encoded.isascii():
+        return 1 <= len(encoded) <= limit
     return 1 <= len(encoded.encode("utf-8")) <= limit
 
 

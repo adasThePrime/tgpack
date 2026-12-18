@@ -180,9 +180,16 @@ class FieldInfo:
         Default value or :data:`MISSING`.
     validators : list[callable]
         Extra validators to run after type-level validation.
+    has_default : bool
+        ``True`` if a default value was provided, ``False`` otherwise.
+    is_maybe : bool
+        ``True`` if *field* is an instance of :class:`Maybe`.
+    has_validators : bool
+        ``True`` if *validators* is non-empty.
     """
 
-    __slots__ = ("name", "field", "default", "validators")
+    __slots__ = ("name", "field", "default", "validators", "has_default", "is_maybe",
+                 "has_validators")
 
     def __init__(
         self,
@@ -195,19 +202,9 @@ class FieldInfo:
         self.field = field
         self.default = default
         self.validators = validators or []
-
-
-    @property
-    def has_default(self) -> bool:
-        """
-        Whether this field has a default value.
-
-        Returns
-        -------
-        bool
-            ``True`` if a default value was provided, ``False`` otherwise.
-        """
-        return not isinstance(self.default, _MissingSentinel)
+        self.has_default = not isinstance(default, _MissingSentinel)
+        self.is_maybe = isinstance(field, Maybe)
+        self.has_validators = bool(self.validators)
 
 
 class FieldSpec:
@@ -259,10 +256,12 @@ class _IntField(Field):
         Whether the integer is signed.
     """
 
-    __slots__ = ("_fmt", "_size", "_signed", "_lo", "_hi", "min_size", "max_size")
+    __slots__ = ("_fmt", "_struct", "_size", "_signed", "_lo", "_hi", "min_size",
+                 "max_size")
 
     def __init__(self, fmt: str, size: int, signed: bool) -> None:
         self._fmt = f"!{fmt}"
+        self._struct = struct.Struct(self._fmt)
         self._size = size
         self._signed = signed
         if signed:
@@ -306,7 +305,7 @@ class _IntField(Field):
         value : int
             Integer value.
         """
-        buf.write(struct.pack(self._fmt, value))
+        buf._buf.extend(self._struct.pack(value))
 
 
     def read(self, reader: Reader) -> int:
@@ -322,10 +321,22 @@ class _IntField(Field):
         -------
         int
             The deserialized integer value.
+
+        Raises
+        ------
+        UnpackError
+            If fewer than ``_size`` bytes remain in *reader*.
         """
-        data = reader.read(self._size)
-        (val,) = struct.unpack(self._fmt, data)
-        return val
+        pos = reader._pos
+        end = pos + self._size
+        data = reader._data
+        if end > len(data):
+            raise UnpackError(
+                f"Need {self._size} bytes at offset {pos}, "
+                f"but only {len(data) - pos} remain"
+            )
+        reader._pos = end
+        return self._struct.unpack_from(data, pos)[0]
 
 
 class UInt8(_IntField):
@@ -335,6 +346,37 @@ class UInt8(_IntField):
 
     def __init__(self) -> None:
         super().__init__("B", 1, False)
+
+
+    def write(self, buf: Buffer, value: int) -> None:
+        """
+        Serialize an unsigned 8-bit integer directly as a single byte.
+
+        Parameters
+        ----------
+        buf : Buffer
+            Target buffer.
+        value : int
+            Integer value (0-255).
+        """
+        buf._buf.append(value)
+
+
+    def read(self, reader: Reader) -> int:
+        """
+        Deserialize an unsigned 8-bit integer from a single byte.
+
+        Parameters
+        ----------
+        reader : Reader
+            Source reader.
+
+        Returns
+        -------
+        int
+            The deserialized integer value (0-255).
+        """
+        return reader.read_byte()
 
 
 class UInt16(_IntField):
@@ -372,6 +414,45 @@ class Int8(_IntField):
 
     def __init__(self) -> None:
         super().__init__("b", 1, True)
+
+
+    def write(self, buf: Buffer, value: int) -> None:
+        """
+        Serialize a signed 8-bit integer directly as a single byte.
+
+        Parameters
+        ----------
+        buf : Buffer
+            Target buffer.
+        value : int
+            Integer value (-128 to 127)
+        """
+        if value < -128 or value > 127:
+            raise ValueError("Int8 value out of range -128 to 127")
+        buf._buf.append(value & 0xFF)
+
+
+    def read(self, reader: Reader) -> int:
+        """
+        Deserialize a signed 8-bit integer from a single byte.
+
+        Parameters
+        ----------
+        reader : Reader
+            Source reader.
+
+        Returns
+        -------
+        int
+            The deserialized integer value (-128 to 127).
+
+        Raises
+        ------
+        UnpackError
+            If no bytes remain in *reader*.
+        """
+        b = reader.read_byte()
+        return b - 256 if b > 127 else b
 
 
 class Int16(_IntField):
@@ -422,14 +503,14 @@ def _write_varint(buf: Buffer, value: int) -> None:
         raise ValidationError(f"Expected int, got {type(value).__name__}")
     if value < 0 or value > 0xFFFFFFFF:
         raise ValidationError("VarInt value out of range 0 to 4,294,967,295")
-    while True:
-        byte = value & 0x7F
+    raw = buf._buf
+    if value < 0x80:
+        raw.append(value)
+        return
+    while value > 0x7F:
+        raw.append((value & 0x7F) | 0x80)
         value >>= 7
-        if value:
-            buf.write_byte(byte | 0x80)
-        else:
-            buf.write_byte(byte)
-            break
+    raw.append(value)
 
 
 def _read_varint(reader: Reader) -> int:
@@ -451,18 +532,32 @@ def _read_varint(reader: Reader) -> int:
     UnpackError
         If the varint is overlong, truncated, or exceeds 32-bit maximum.
     """
-    result = 0
-    shift = 0
+    data = reader._data
+    pos = reader._pos
+    n = len(data)
+    if pos >= n:
+        raise UnpackError(f"No bytes left at offset {pos}")
+    b = data[pos]
+    if b < 0x80:
+        reader._pos = pos + 1
+        return b
+    result = b & 0x7F
+    pos += 1
+    shift = 7
     while True:
         if shift > 28:
             raise UnpackError("VarInt exceeds 32-bit maximum")
-        byte = reader.read_byte()
-        if shift > 0 and byte == 0:
+        if pos >= n:
+            raise UnpackError(f"No bytes left at offset {pos}")
+        byte = data[pos]
+        pos += 1
+        if byte == 0:
             raise UnpackError("Overlong VarInt encoding")
         result |= (byte & 0x7F) << shift
         if not (byte & 0x80):
             if result > 0xFFFFFFFF:
                 raise UnpackError("VarInt exceeds 32-bit maximum")
+            reader._pos = pos
             return result
         shift += 7
 
@@ -632,7 +727,7 @@ class SVarInt(Field):
             Value to validate.
 
         Raises
-        ----------
+        ------
         ValidationError
             If the value is not an integer or falls outside the signed 32-bit range.
         """
@@ -773,10 +868,11 @@ class _FloatField(Field):
         Byte width.
     """
 
-    __slots__ = ("_fmt", "_size", "min_size", "max_size")
+    __slots__ = ("_fmt", "_struct", "_size", "min_size", "max_size")
 
     def __init__(self, fmt: str, size: int) -> None:
         self._fmt = fmt
+        self._struct = struct.Struct(fmt)
         self._size = size
         self.min_size = size
         self.max_size = size
@@ -799,7 +895,7 @@ class _FloatField(Field):
         if not isinstance(value, (int, float)) or isinstance(value, bool):
             raise ValidationError(f"Expected int or float, got {type(value).__name__}")
         try:
-            struct.pack(self._fmt, value)
+            self._struct.pack(value)
         except (OverflowError, struct.error) as exc:
             raise ValidationError(
                 f"Value out of range for {type(self).__name__}"
@@ -817,7 +913,7 @@ class _FloatField(Field):
         value : float
             Numeric value.
         """
-        buf.write(struct.pack(self._fmt, value))
+        buf._buf.extend(self._struct.pack(value))
 
 
     def read(self, reader: Reader) -> float:
@@ -834,9 +930,16 @@ class _FloatField(Field):
         float
             The deserialized floating-point value.
         """
-        data = reader.read(self._size)
-        (val,) = struct.unpack(self._fmt, data)
-        return float(val)
+        pos = reader._pos
+        end = pos + self._size
+        data = reader._data
+        if end > len(data):
+            raise UnpackError(
+                f"Need {self._size} bytes at offset {pos}, "
+                f"but only {len(data) - pos} remain"
+            )
+        reader._pos = end
+        return float(self._struct.unpack_from(data, pos)[0])
 
 
 class Float16(_FloatField):
@@ -930,6 +1033,13 @@ class Str(Field):
         """
         if not isinstance(value, str):
             raise ValidationError(f"Expected str, got {type(value).__name__}")
+        if value.isascii():
+            if self._max_bytes is not None and len(value) > self._max_bytes:
+                raise ValidationError(
+                    f"String encodes to {len(value)} bytes, "
+                    f"exceeds limit of {self._max_bytes}"
+                )
+            return
         try:
             encoded = value.encode("utf-8")
         except UnicodeEncodeError as exc:
@@ -1057,7 +1167,7 @@ class FixedStr(Field):
             "_size": size,
             "_requires_params": False,
             "min_size": size,
-            "max_size": size,
+            "max_size": size
         }
         return type(f"FixedStr[{size}]", (cls,), ns)
 
@@ -1079,6 +1189,13 @@ class FixedStr(Field):
         """
         if not isinstance(value, str):
             raise ValidationError(f"Expected str, got {type(value).__name__}")
+        if value.isascii():
+            if len(value) > self._size:
+                raise ValidationError(
+                    f"String encodes to {len(value)} bytes, "
+                    f"exceeds fixed size {self._size}"
+                )
+            return
         try:
             encoded = value.encode("utf-8")
         except UnicodeEncodeError as exc:
@@ -1233,7 +1350,7 @@ class FixedBytes(Field):
             "_size": size,
             "_requires_params": False,
             "min_size": size,
-            "max_size": size,
+            "max_size": size
         }
         return type(f"FixedBytes[{size}]", (cls,), ns)
 
@@ -1305,14 +1422,20 @@ class _EnumField(Field):
         Byte width.
     """
 
-    __slots__ = ("_enum_cls", "_fmt", "_size", "_lo", "_hi", "min_size", "max_size")
+    __slots__ = ("_enum_cls", "_fmt", "_struct", "_size", "_lo", "_hi", "_value_map",
+                 "min_size", "max_size")
 
     def __init__(self, enum_cls: type[IntEnum], fmt: str, size: int) -> None:
         self._enum_cls = enum_cls
         self._fmt = f"!{fmt}"
+        self._struct = struct.Struct(self._fmt)
         self._size = size
         self._lo = 0
         self._hi = (1 << (size * 8)) - 1
+        value_map: dict[int, IntEnum] = {}
+        for m in enum_cls:
+            value_map.setdefault(int(m.value), m)
+        self._value_map = value_map
         self.min_size = size
         self.max_size = size
 
@@ -1353,7 +1476,10 @@ class _EnumField(Field):
         value : int
             Integer value of the enum member.
         """
-        buf.write(struct.pack(self._fmt, int(value)))
+        if self._size == 1:
+            buf._buf.append(int(value))
+        else:
+            buf._buf.extend(self._struct.pack(int(value)))
 
 
     def read(self, reader: Reader) -> int:
@@ -1372,13 +1498,26 @@ class _EnumField(Field):
         -------
         int
             The matching enum member, or the raw integer if unknown.
+
+        Raises
+        ------
+        UnpackError
+            If fewer than ``_size`` bytes remain in *reader*.
         """
-        data = reader.read(self._size)
-        (val,) = struct.unpack(self._fmt, data)
-        try:
-            return self._enum_cls(val)
-        except ValueError:
-            return val
+        if self._size == 1:
+            val = reader.read_byte()
+        else:
+            pos = reader._pos
+            end = pos + self._size
+            data = reader._data
+            if end > len(data):
+                raise UnpackError(
+                    f"Need {self._size} bytes at offset {pos}, "
+                    f"but only {len(data) - pos} remain"
+                )
+            reader._pos = end
+            val = self._struct.unpack_from(data, pos)[0]
+        return self._value_map.get(val, val)
 
 
 class Enum8(Field):
@@ -1785,7 +1924,7 @@ class Bits(Field):
         TypeError
             If *width* is not an ``int``.
         ValueError
-            If *width is not between 1 and 64.
+            If *width* is not between 1 and 64.
         """
         if isinstance(width, bool) or not isinstance(width, int):
             raise TypeError(f"Bits[...] width must be int, got {type(width).__name__}")
@@ -1898,8 +2037,17 @@ class BitStruct(Field):
         total_bits = sum(w for _, w in items)
         nbytes = (total_bits + 7) // 8
         label = ", ".join(f'("{n}", {w})' for n, w in items)
+        layout_map = dict(items)
+        bit_specs = []
+        offset = 0
+        for name, width in items:
+            bit_specs.append((name, offset, (1 << width) - 1, width))
+            offset += width
         ns: dict[str, Any] = {
             "_layout": items,
+            "_layout_map": layout_map,
+            "_layout_keys": frozenset(layout_map),
+            "_bit_specs": tuple(bit_specs),
             "_total_bits": total_bits,
             "_requires_params": False,
             "min_size": nbytes,
@@ -1991,10 +2139,10 @@ class BitStruct(Field):
         """
         if not isinstance(value, dict):
             raise ValidationError(f"Expected dict, got {type(value).__name__}")
-        layout_map = dict(self._layout)
-        unknown = set(value.keys()) - set(layout_map.keys())
-        if unknown:
+        if not (value.keys() <= self._layout_keys):
+            unknown = value.keys() - self._layout_keys
             raise ValidationError(f"Unknown BitStruct fields: {unknown}")
+        layout_map = self._layout_map
         for k, v in value.items():
             width = layout_map[k]
             if isinstance(v, bool):
@@ -2029,12 +2177,11 @@ class BitStruct(Field):
             Field name -> value mapping.
         """
         acc = 0
-        offset = 0
-        for name, width in self._layout:
-            v = int(value.get(name, 0))
-            acc |= (v & ((1 << width) - 1)) << offset
-            offset += width
-        buf.write(acc.to_bytes(self.min_size, "little"))
+        for name, offset, mask, _ in self._bit_specs:
+            v = value.get(name, 0)
+            if v:
+                acc |= (int(v) & mask) << offset
+        buf._buf.extend(acc.to_bytes(self.min_size, "little"))
 
 
     def read(self, reader: Reader) -> dict[str, int]:
@@ -2059,12 +2206,10 @@ class BitStruct(Field):
         acc = int.from_bytes(reader.read(self.min_size), "little")
         if acc >> self._total_bits:
             raise UnpackError("BitStruct contains non-zero padding bits")
-        result: dict[str, int] = {}
-        offset = 0
-        for name, width in self._layout:
-            result[name] = (acc >> offset) & ((1 << width) - 1)
-            offset += width
-        return result
+        return {
+            name: (acc >> offset) & mask
+            for name, offset, mask, _ in self._bit_specs
+        }
 
 
 class UUID(Field):
@@ -2132,6 +2277,7 @@ class Timestamp32(Field):
 
     min_size: int = 4
     max_size: int = 4
+    _struct: struct.Struct = struct.Struct("!I")
 
     def validate(self, value: Any) -> None:
         """
@@ -2169,7 +2315,7 @@ class Timestamp32(Field):
         value : datetime.datetime
             Timezone-aware datetime to write.
         """
-        buf.write(struct.pack("!I", int(value.timestamp())))
+        buf._buf.extend(self._struct.pack(int(value.timestamp())))
 
 
     def read(self, reader: Reader) -> datetime:
@@ -2186,7 +2332,16 @@ class Timestamp32(Field):
         datetime.datetime
             UTC timezone-aware datetime (whole-second precision).
         """
-        (ts,) = struct.unpack("!I", reader.read(4))
+        pos = reader._pos
+        end = pos + 4
+        data = reader._data
+        if end > len(data):
+            raise UnpackError(
+                f"Need 4 bytes at offset {pos}, "
+                f"but only {len(data) - pos} remain"
+            )
+        reader._pos = end
+        ts = self._struct.unpack_from(data, pos)[0]
         return datetime.fromtimestamp(ts, tz=timezone.utc)
 
 
@@ -2325,8 +2480,9 @@ class Array(Field):
             raise ValidationError(
                 f"Array length {len(value)} exceeds maximum {self._max_len}"
             )
+        validate_item = self._inner.validate
         for item in value:
-            self._inner.validate(item)
+            validate_item(item)
 
 
     def write(self, buf: Buffer, value: list[Any] | tuple[Any, ...]) -> None:
@@ -2339,15 +2495,11 @@ class Array(Field):
             Target buffer.
         value : list[Any] | tuple[Any, ...]
             Sequence of items to serialize.
-
-        Raises
-        ------
-        ValidationError
-            If the length exceeds 32-bit VarInt range.
         """
         _write_varint(buf, len(value))
+        write_item = self._inner.write
         for item in value:
-            self._inner.write(buf, item)
+            write_item(buf, item)
 
 
     def read(self, reader : Reader) -> list[Any]:
@@ -2374,7 +2526,8 @@ class Array(Field):
             raise UnpackError(
                 f"Array length {count} exceeds maximum {self._max_len}"
             )
-        return [self._inner.read(reader) for _ in range(count)]
+        read_item = self._inner.read
+        return [read_item(reader) for _ in range(count)]
 
 
     def size_of(self, value: list[Any] | tuple[Any, ...]) -> int:
@@ -2390,16 +2543,13 @@ class Array(Field):
         -------
         int
             Total byte size including the VarInt length prefix.
-
-        Raises
-        ------
-        ValidationError
-            If *value* fails validation.
         """
-        self.validate(value)
-        return _varint_size(len(value)) + sum(
-            self._inner.size_of(item) for item in value
-        )
+        n = len(value)
+        fixed = self._inner.fixed_size
+        if fixed is not None:
+            return _varint_size(n) + n * fixed
+        size_of_item = self._inner.size_of
+        return _varint_size(n) + sum(size_of_item(item) for item in value)
 
 
 def _create_field_instance(field_type: type[Field] | Field) -> Field:
@@ -2564,7 +2714,7 @@ def field(
     lt: int | float | None = None,
     check: Callable | list[Callable] | None = None,
     pattern: str | None = None,
-    validator: Callable | None = None,
+    validator: Callable | None = None
 ) -> FieldSpec:
     """
     Configure a schema field with defaults and validators.
@@ -2645,7 +2795,7 @@ def custom_type(
     encode: Callable[[Any], bytes],
     decode: Callable[[bytes], Any],
     size: int,
-    check: Callable[[Any], None] | None = None,
+    check: Callable[[Any], None] | None = None
 ) -> type[Field]:
     """
     Create a fixed-size custom field type from encode/decode functions.

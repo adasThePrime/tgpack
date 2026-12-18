@@ -86,7 +86,7 @@ class CallbackRouter:
         bool
             ``True`` if registered, ``False`` otherwise.
         """
-        if isinstance(item, int):
+        if isinstance(item, int) and not isinstance(item, bool):
             return item in self._schemas
         if isinstance(item, type):
             prefix = getattr(item, "_prefix", None)
@@ -342,7 +342,9 @@ class CallbackRouter:
 
 
     def unpack(
-        self, data: str | bytes | bytearray | memoryview, *, encoding: str | None = None
+        self,
+        data: str | bytes | bytearray | memoryview,
+        *, encoding: str | None = None
     ) -> CallbackData:
         """
         Decode and route callback data to the correct schema.
@@ -419,7 +421,7 @@ class CallbackRouter:
         schema = self._schemas.get(prefix)
         if schema is None:
             raise UnpackError(f"Unknown prefix {prefix}, no schema registered")
-        return schema.unpack_bytes(data)
+        return schema._unpack_from_reader(reader)
 
 
     def try_unpack(

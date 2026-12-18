@@ -277,6 +277,8 @@ class UrlValidator:
             raise ValidationError(f"Expected str, got {type(value).__name__}")
         if any(ch.isspace() or ord(ch) < 32 for ch in value):
             raise ValidationError("Invalid whitespace/control chars in URL")
+        if "\\" in value:
+            raise ValidationError("Backslashes are not allowed in URLs")
         
         try:
             result = urllib.parse.urlparse(value)
@@ -484,6 +486,8 @@ class IpAddressValidator:
         """
         if not isinstance(value, str):
             raise ValidationError(f"Expected str, got {type(value).__name__}")
+        if "%" in value:
+            raise ValidationError("IPv6 address must not contain a zone ID")
         try:
             ipaddress.ip_address(value)
         except ValueError:
@@ -653,6 +657,8 @@ class IPv6Validator:
         """
         if not isinstance(value, str):
             raise ValidationError(f"Expected str, got {type(value).__name__}")
+        if "%" in value:
+            raise ValidationError("IPv6 address must not contain a zone ID")
         try:
             addr = ipaddress.ip_address(value)
         except ValueError:
@@ -742,6 +748,8 @@ class SafePathValidator:
             raise ValidationError("Path must not be empty")
         if "\x00" in value:
             raise ValidationError("Path contains null byte")
+        if any(ord(ch) < 32 for ch in value):
+            raise ValidationError("Path contains control characters")
         posix = pathlib.PurePosixPath(value)
         win = pathlib.PureWindowsPath(value)
         if (
@@ -751,8 +759,13 @@ class SafePathValidator:
             or value[0] in ("/", "\\")
         ):
             raise ValidationError("Absolute paths are not allowed")
+        if ":" in value:
+            raise ValidationError("Path must not contain ':'")
         if ".." in posix.parts or ".." in win.parts:
             raise ValidationError("Path contains traversal sequence")
+        for seg in value.replace("\\", "/").split("/"):
+            if seg and seg != "." and (seg.endswith(".") or seg.endswith(" ")):
+                raise ValidationError("Path component must not end with '.' or space")
 
 
     def parse(self, value: str) -> pathlib.PurePosixPath:
