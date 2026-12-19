@@ -41,6 +41,7 @@ class _MissingSentinel:
     def __repr__(self) -> str:
         return "MISSING"
 
+
     def __bool__(self) -> bool:
         return False
 
@@ -64,11 +65,12 @@ class Field:
         Maximum number of bytes this field occupies.
     """
 
+    __slots__ = ()
+
     min_size: int = 0
     max_size: int | float = 0
-    _requires_params: bool = False
 
-    __slots__ = ()
+    _requires_params: bool = False
 
     @property
     def fixed_size(self) -> int | None:
@@ -2945,6 +2947,7 @@ def custom_type(
                         f"{name}: validation failed for {value!r}"
                     ) from exc
 
+
         def write(self, buf: Buffer, value: Any) -> None:
             try:
                 data = _encode(value)
@@ -2961,6 +2964,7 @@ def custom_type(
                     f"{name}: encode() returned {len(data)} bytes, expected {_size}"
                 )
             buf.write(bytes(data))
+
 
         def read(self, reader: Reader) -> Any:
             data = reader.read(_size)

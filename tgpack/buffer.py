@@ -108,6 +108,7 @@ class Reader:
         self._data = data if isinstance(data, bytes) else bytes(memoryview(data))
         self._pos = 0
 
+
     @property
     def position(self) -> int:
         """
@@ -119,6 +120,7 @@ class Reader:
             Current offset into the data.
         """
         return self._pos
+
 
     @position.setter
     def position(self, value: int) -> None:
@@ -139,6 +141,7 @@ class Reader:
             raise ValueError(f"Position {value} out of range 0 to {len(self._data)}")
         self._pos = value
 
+
     @property
     def remaining(self) -> int:
         """
@@ -151,6 +154,7 @@ class Reader:
         """
         return len(self._data) - self._pos
 
+
     @property
     def exhausted(self) -> bool:
         """
@@ -162,6 +166,7 @@ class Reader:
             ``True`` if no bytes remain.
         """
         return self._pos >= len(self._data)
+
 
     def read(self, n: int) -> bytes:
         """
@@ -194,6 +199,7 @@ class Reader:
         self._pos = end
         return chunk
 
+
     def read_byte(self) -> int:
         """
         Read a single byte and return it as an integer.
@@ -213,6 +219,7 @@ class Reader:
         val = self._data[self._pos]
         self._pos += 1
         return val
+
 
     def peek(self, n: int) -> bytes:
         """
