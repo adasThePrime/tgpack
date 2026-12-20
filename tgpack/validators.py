@@ -51,7 +51,7 @@ import ipaddress
 import pathlib
 import re
 import urllib.parse
-from email.utils import parseaddr
+from email.utils import getaddresses, parseaddr
 from typing import Any, Callable
 
 from .exceptions import ValidationError
@@ -113,6 +113,9 @@ class EmailValidator:
         if any(ord(ch) < 32 for ch in value):
             raise ValidationError("Invalid email address")
         if "<" not in value and any(ch.isspace() for ch in value):
+            raise ValidationError("Invalid email address")
+        addrs = getaddresses([value])
+        if len(addrs) != 1:
             raise ValidationError("Invalid email address")
         _, addr = parseaddr(value)
         if not addr or "@" not in addr:
