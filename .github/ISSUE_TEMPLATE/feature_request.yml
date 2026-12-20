@@ -1,0 +1,32 @@
+name: Feature Request
+description: Suggest new feature or improvement for tgpack
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Keep in mind that **tgpack** has zero runtime dependencies.
+
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem / Use Case
+      description: Describe the Telegram bot use case or limitation you are trying to solve.
+    validations:
+      required: true
+
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed Solution
+      description: Show how you would expect the API to look.
+      render: python
+    validations:
+      required: true
+
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives Considered (optional)
+      description: Any workarounds (such as `custom_type()` or `Field` subclassing) you have tried.

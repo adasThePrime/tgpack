@@ -1,0 +1,62 @@
+name: Bug Report
+description: Report a bug or unexpected behavior in tgpack
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting an issue! Please fill in the details below so we can reproduce and fix it quickly.
+
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened?
+      description: A clear and concise description of the bug and what you expected to happen.
+    validations:
+      required: true
+
+  - type: textarea
+    id: repro
+    attributes:
+      label: Minimal Reproducible Example
+      description: Provide a self-contained Python snippet that reproduces the issue (including schema definition and sample payload if applicable).
+      render: python
+    validations:
+      required: true
+
+  - type: textarea
+    id: traceback
+    attributes:
+      label: Error / Traceback
+      description: Paste any full traceback or error message.
+      render: text
+
+  - type: input
+    id: tgpack_version
+    attributes:
+      label: tgpack Version
+      placeholder: "e.g. 1.2.1"
+    validations:
+      required: true
+
+  - type: dropdown
+    id: python_version
+    attributes:
+      label: Python Version
+      options:
+        - "3.16"
+        - "3.15"
+        - "3.14"
+        - "3.13"
+        - "3.12"
+        - "3.11"
+        - "3.10"
+    validations:
+      required: true
+
+  - type: input
+    id: bot_framework
+    attributes:
+      label: Telegram Bot Library (optional)
+      placeholder: "e.g. aiogram, python-telegram-bot, pyrogram, telethon, or none"
