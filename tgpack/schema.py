@@ -20,6 +20,7 @@ Examples
 
 from __future__ import annotations
 
+import copy
 import sys
 from enum import IntEnum
 from typing import Any, ClassVar, TypeVar, get_origin
@@ -346,7 +347,11 @@ class CallbackData(metaclass=_CallbackMeta):
             if fi.name in kwargs:
                 value = kwargs[fi.name]
             elif fi.has_default:
-                value = fi.default
+                value = (
+                    copy.copy(fi.default)
+                    if isinstance(fi.default, (list, dict, set, bytearray))
+                    else fi.default
+                )
             else:
                 raise TypeError(
                     f"{type(self).__name__}() missing required field " f"'{fi.name}'"
@@ -404,9 +409,14 @@ class CallbackData(metaclass=_CallbackMeta):
         data_len = len(reader._data)
         for fi in cls._fields:
             if fi.has_default and reader._pos >= data_len:
-                value = fi.default
+                value = (
+                    copy.copy(fi.default)
+                    if isinstance(fi.default, (list, dict, set, bytearray))
+                    else fi.default
+                )
             else:
                 value = fi.field.read(reader)
+            fi.field.validate(value)
             if fi.has_validators and not (fi.is_maybe and value is None):
                 for v in fi.validators:
                     v(value)
