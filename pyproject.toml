@@ -44,3 +44,11 @@ Issues = "https://github.com/adasThePrime/tgpack/issues"
 
 [tool.hatch.build.targets.wheel]
 packages = ["tgpack"]
+
+[tool.black]
+line-length = 88
+target-version = ["py310", "py311", "py312", "py313", "py314", "py315"]
+
+[tool.isort]
+profile = "black"
+line_length = 88
