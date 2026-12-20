@@ -28,7 +28,7 @@ _STRUCT_f = struct.Struct("!f")
 
 
 def _as_byte_view(
-    data: bytes | bytearray | memoryview
+    data: bytes | bytearray | memoryview,
 ) -> bytes | bytearray | memoryview:
     """
     Normalize a ``memoryview`` with non-byte format to a byte view.
@@ -52,9 +52,7 @@ def _as_byte_view(
         or not data.c_contiguous
     ):
         return (
-            data.cast("B")
-            if (data.ndim == 1 and data.c_contiguous)
-            else data.tobytes()
+            data.cast("B") if (data.ndim == 1 and data.c_contiguous) else data.tobytes()
         )
     return data
 
@@ -1060,7 +1058,7 @@ def unpack_bits(
 
 
 def _validate_bitstruct_layout(
-    layout: list[tuple[str, int]] | tuple[tuple[str, int], ...]
+    layout: list[tuple[str, int]] | tuple[tuple[str, int], ...],
 ) -> tuple[tuple[tuple[str, int], ...], int]:
     """
     Validate a ``BitStruct`` layout.
@@ -1116,8 +1114,7 @@ def _validate_bitstruct_layout(
 
 
 def pack_bitstruct(
-    values: dict[str, int],
-    layout: list[tuple[str, int]] | tuple[tuple[str, int], ...]
+    values: dict[str, int], layout: list[tuple[str, int]] | tuple[tuple[str, int], ...]
 ) -> bytes:
     """
     Pack named unsigned bit-fields LSB-first into ``ceil(total_bits / 8)`` bytes.
@@ -1172,7 +1169,7 @@ def pack_bitstruct(
 def unpack_bitstruct(
     data: bytes | bytearray | memoryview,
     layout: list[tuple[str, int]] | tuple[tuple[str, int], ...],
-    offset: int = 0
+    offset: int = 0,
 ) -> tuple[dict[str, int], int]:
     """
     Unpack named bit-fields from *data* at *offset*.
@@ -1272,7 +1269,7 @@ def pack_timestamp32(value: datetime) -> bytes:
     -------
     bytes
         4 big-endian bytes.
-    
+
     Raises
     ------
     TypeError
@@ -1286,9 +1283,7 @@ def pack_timestamp32(value: datetime) -> bytes:
         raise ValueError("Timestamp32 requires a timezone-aware datetime")
     raw_ts = value.timestamp()
     if raw_ts < 0 or raw_ts > 0xFFFFFFFF:
-        raise ValueError(
-            f"Timestamp32 epoch {raw_ts} out of range 0 to 4,294,967,295"
-        )
+        raise ValueError(f"Timestamp32 epoch {raw_ts} out of range 0 to 4,294,967,295")
     return _STRUCT_I.pack(int(raw_ts))
 
 
@@ -1319,7 +1314,7 @@ def pack_array(
     values: list[Any] | tuple[Any, ...],
     pack_item: Callable[[Any], bytes],
     *,
-    max_len: int | None = None
+    max_len: int | None = None,
 ) -> bytes:
     """
     Pack a sequence of items with a VarInt length prefix.
@@ -1358,9 +1353,7 @@ def pack_array(
                 f"max_len must be in range 0 to 4,294,967,295, got {max_len}"
             )
         if len(values) > max_len:
-            raise ValueError(
-                f"Array length {len(values)} exceeds maximum {max_len}"
-            )
+            raise ValueError(f"Array length {len(values)} exceeds maximum {max_len}")
     return pack_varint(len(values)) + b"".join(pack_item(item) for item in values)
 
 
@@ -1369,7 +1362,7 @@ def unpack_array(
     unpack_item: Callable[[bytes | bytearray | memoryview, int], tuple[Any, int]],
     offset: int = 0,
     *,
-    max_len: int | None = None
+    max_len: int | None = None,
 ) -> tuple[list[Any], int]:
     """
     Unpack a VarInt length-prefixed sequence of items from *data* at *offset*.

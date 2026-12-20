@@ -26,17 +26,12 @@ CALLBACK_DATA_MAX_BYTES: int = 64
 SUPPORTED_ENCODINGS: tuple[str, ...] = ("base64", "base85", "hex")
 """Names of the supported encodings."""
 
-ENCODING_CAPACITIES: dict[str, int] = {
-    "base64": 48,
-    "base85": 51,
-    "hex": 32
-}
+ENCODING_CAPACITIES: dict[str, int] = {"base64": 48, "base85": 51, "hex": 32}
 """Maximum raw byte count per encoding that fits in :data:`CALLBACK_DATA_MAX_BYTES`."""
 
 _B64_PAD: tuple[str, ...] = ("", "===", "==", "=")
 
 _default_encoding: str = "base64"
-
 
 
 def __getattr__(name: str) -> Any:
@@ -45,7 +40,7 @@ def __getattr__(name: str) -> Any:
             "BINARY_CAPACITY is deprecated and will be removed in a future release "
             "use binary_capacity() instead.",
             DeprecationWarning,
-            stacklevel=2
+            stacklevel=2,
         )
         return 48
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
@@ -86,7 +81,7 @@ def set_default_encoding(encoding: str) -> None:
 
 def binary_capacity(encoding: str | None = None) -> int:
     """
-    Return the maximum raw binary byte count that fits in Telegram's 64-byte 
+    Return the maximum raw binary byte count that fits in Telegram's 64-byte
     ``callback_data`` limit for *encoding*.
 
     Parameters

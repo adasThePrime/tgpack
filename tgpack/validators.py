@@ -91,10 +91,8 @@ class EmailValidator:
     def __init__(self, *, allow_idn: bool = True) -> None:
         self._allow_idn = allow_idn
 
-
     def __repr__(self) -> str:
         return f"EmailValidator(allow_idn={self._allow_idn})"
-
 
     def __call__(self, value: Any) -> None:
         """
@@ -131,7 +129,6 @@ class EmailValidator:
         except UnicodeError as exc:
             raise ValidationError("Invalid email domain") from exc
 
-
     def parse(self, value: str) -> dict[str, str]:
         """
         Validate and parse an email address.
@@ -155,7 +152,6 @@ class EmailValidator:
         display_name, addr = parseaddr(value)
         local, domain = addr.rsplit("@", 1)
         return {"local": local, "domain": domain, "display_name": display_name}
-
 
     def normalize(self, value: str, *, encoding: str = "punycode") -> str:
         """
@@ -245,24 +241,20 @@ class UrlValidator:
     """
 
     __slots__ = ("_schemes", "_allow_idn")
-    
+
     _PCT_NON_ASCII_RE = re.compile(r"(?:%[89A-Fa-f][0-9A-Fa-f])+")
 
     def __init__(
         self,
         allowed_schemes: tuple[str, ...] = ("http", "https"),
         *,
-        allow_idn: bool = True
+        allow_idn: bool = True,
     ) -> None:
         self._schemes = allowed_schemes
         self._allow_idn = allow_idn
 
-
     def __repr__(self) -> str:
-        return (
-            f"UrlValidator(schemes={self._schemes}, allow_idn={self._allow_idn})"
-        )
-
+        return f"UrlValidator(schemes={self._schemes}, allow_idn={self._allow_idn})"
 
     def __call__(self, value: Any) -> None:
         """
@@ -272,7 +264,7 @@ class UrlValidator:
         ----------
         value : Any
             The value to check (should be a string).
-        
+
         Raises
         ------
         ValidationError
@@ -284,7 +276,7 @@ class UrlValidator:
             raise ValidationError("Invalid whitespace/control chars in URL")
         if "\\" in value:
             raise ValidationError("Backslashes are not allowed in URLs")
-        
+
         try:
             result = urllib.parse.urlparse(value)
             if result.scheme not in self._schemes:
@@ -293,7 +285,7 @@ class UrlValidator:
             host = result.hostname
         except ValueError as exc:
             raise ValidationError(f"Invalid URL") from exc
-        
+
         if not host:
             raise ValidationError("URL has no host")
         if not self._allow_idn and not host.isascii():
@@ -306,7 +298,6 @@ class UrlValidator:
                 host.encode("idna").decode("idna")
             except UnicodeError as exc:
                 raise ValidationError("Invalid URL host") from exc
-
 
     @classmethod
     def _unquote_non_ascii(cls, text: str) -> str:
@@ -333,7 +324,6 @@ class UrlValidator:
 
         return cls._PCT_NON_ASCII_RE.sub(_repl, text)
 
-
     def parse(self, value: str) -> urllib.parse.ParseResult:
         """
         Validate and parse a URL.
@@ -352,13 +342,7 @@ class UrlValidator:
         self(value)
         return urllib.parse.urlparse(value)
 
-
-    def normalize(
-        self,
-        value: str,
-        *,
-        encoding: str = "punycode"
-    ) -> str:
+    def normalize(self, value: str, *, encoding: str = "punycode") -> str:
         """
         Validate and normalize a URL to Punycode/ASCII or Unicode.
 
@@ -473,7 +457,6 @@ class IpAddressValidator:
 
     def __repr__(self) -> str:
         return "IpAddressValidator()"
-    
 
     def __call__(self, value: Any) -> None:
         """
@@ -497,7 +480,6 @@ class IpAddressValidator:
             ipaddress.ip_address(value)
         except ValueError:
             raise ValidationError("Invalid IP address")
-
 
     def parse(self, value: str) -> ipaddress.IPv4Address | ipaddress.IPv6Address:
         """
@@ -561,7 +543,6 @@ class IPv4Validator:
     def __repr__(self) -> str:
         return "IPv4Validator()"
 
-
     def __call__(self, value: Any) -> None:
         """
         Validate that *value* is a valid IPv4 address.
@@ -570,7 +551,7 @@ class IPv4Validator:
         ----------
         value : Any
             The value to check (should be a string).
-        
+
         Raises
         ------
         ValidationError
@@ -584,7 +565,6 @@ class IPv4Validator:
             raise ValidationError("Invalid IPv4 address")
         if not isinstance(addr, ipaddress.IPv4Address):
             raise ValidationError("Expected IPv4 address, got IPv6")
-
 
     def parse(self, value: str) -> ipaddress.IPv4Address:
         """
@@ -645,7 +625,6 @@ class IPv6Validator:
     def __repr__(self) -> str:
         return "IPv6Validator()"
 
-
     def __call__(self, value: Any) -> None:
         """
         Validate that *value* is a valid IPv6 address.
@@ -670,7 +649,6 @@ class IPv6Validator:
             raise ValidationError("Invalid IPv6 address")
         if not isinstance(addr, ipaddress.IPv6Address):
             raise ValidationError("Expected IPv6 address, got IPv4")
-
 
     def parse(self, value: str) -> ipaddress.IPv6Address:
         """
@@ -729,7 +707,6 @@ class SafePathValidator:
     def __repr__(self) -> str:
         return "SafePathValidator()"
 
-
     def __call__(self, value: Any) -> None:
         """
         Validate that *value* is a safe, non traversal relative path.
@@ -771,7 +748,6 @@ class SafePathValidator:
         for seg in value.replace("\\", "/").split("/"):
             if seg and seg != "." and (seg.endswith(".") or seg.endswith(" ")):
                 raise ValidationError("Path component must not end with '.' or space")
-
 
     def parse(self, value: str) -> pathlib.PurePosixPath:
         """
@@ -832,7 +808,6 @@ class NoPathTraversalValidator:
 
     def __repr__(self) -> str:
         return "NoPathTraversalValidator()"
-    
 
     def __call__(self, value: Any) -> None:
         """
@@ -856,7 +831,6 @@ class NoPathTraversalValidator:
         win = pathlib.PureWindowsPath(value)
         if ".." in posix.parts or ".." in win.parts:
             raise ValidationError("Path contains traversal sequence")
-
 
     def parse(self, value: str) -> pathlib.PurePosixPath:
         """
@@ -918,7 +892,6 @@ class FilenameValidator:
     def __repr__(self) -> str:
         return "FilenameValidator()"
 
-
     def __call__(self, value: Any) -> None:
         """
         Validate that *value* is a safe bare filename.
@@ -949,7 +922,6 @@ class FilenameValidator:
             raise ValidationError("Filename must not be a directory reference")
         if pathlib.PureWindowsPath(value).drive:
             raise ValidationError("Filename must not contain a drive prefix")
-
 
     def parse(self, value: str) -> pathlib.PurePosixPath:
         """
@@ -1031,21 +1003,15 @@ class RegexValidator:
     __slots__ = ("pattern", "_compiled", "_fullmatch")
 
     def __init__(
-        self,
-        pattern: str,
-        *,
-        fullmatch: bool = False,
-        flags: int = 0
+        self, pattern: str, *, fullmatch: bool = False, flags: int = 0
     ) -> None:
         self.pattern = pattern
         self._compiled = re.compile(pattern, flags)
         self._fullmatch = fullmatch
 
-
     def __repr__(self) -> str:
         mode = "fullmatch" if self._fullmatch else "match"
         return f"RegexValidator({self.pattern!r}, {mode})"
-
 
     def __call__(self, value: Any) -> None:
         """
@@ -1067,7 +1033,6 @@ class RegexValidator:
             mode = "fullmatch" if self._fullmatch else "match"
             raise ValidationError(f"Value does not {mode} pattern")
 
-
     def _match_fn(self, value: str) -> re.Match[str] | None:
         """
         Dispatch to ``match`` or ``fullmatch``.
@@ -1086,7 +1051,6 @@ class RegexValidator:
             return self._compiled.fullmatch(value)
         return self._compiled.match(value)
 
-
     def test(self, value: str) -> re.Match[str] | None:
         """
         Test *value* against the pattern without raising.
@@ -1103,10 +1067,7 @@ class RegexValidator:
         """
         return self._match_fn(value)
 
-
-    def extract(
-        self, value: str, group: int | str = 0
-    ) -> str | None:
+    def extract(self, value: str, group: int | str = 0) -> str | None:
         """
         Extract a single capture group from the match.
 
@@ -1136,7 +1097,6 @@ class RegexValidator:
         except (IndexError, re.error):
             return None
 
-
     def groups(self, value: str) -> tuple[str | Any, ...] | None:
         """
         Return all positional capture groups.
@@ -1160,7 +1120,6 @@ class RegexValidator:
         m = self._match_fn(value)
         return m.groups() if m else None
 
-
     def groupdict(self, value: str) -> dict[str, str | Any] | None:
         """
         Return named capture groups as a dictionary.
@@ -1169,7 +1128,7 @@ class RegexValidator:
         ----------
         value : str
             String to match.
-        
+
         Returns
         -------
         dict[str, str | Any] | None
@@ -1183,7 +1142,6 @@ class RegexValidator:
         """
         m = self._match_fn(value)
         return m.groupdict() if m else None
-
 
     def findall(self, value: str) -> list[Any]:
         """
@@ -1200,7 +1158,6 @@ class RegexValidator:
             List of matches (strings or tuples of groups).
         """
         return self._compiled.findall(value)
-
 
     def sub(self, repl: str, value: str, count: int = 0) -> str:
         """
@@ -1223,12 +1180,7 @@ class RegexValidator:
         return self._compiled.sub(repl, value, count=count)
 
 
-def regex(
-    pattern: str,
-    *,
-    fullmatch: bool = False,
-    flags: int = 0
-) -> RegexValidator:
+def regex(pattern: str, *, fullmatch: bool = False, flags: int = 0) -> RegexValidator:
     """
     Create a :class:`RegexValidator` instance.
 
@@ -1301,9 +1253,7 @@ def non_negative(value: Any) -> None:
         raise ValidationError("Expected non-negative value")
 
 
-def between(
-    low: int | float, high: int | float
-) -> Callable[[Any], None]:
+def between(low: int | float, high: int | float) -> Callable[[Any], None]:
     """
     Create a validator that checks ``low <= value <= high``.
 
@@ -1325,6 +1275,7 @@ def between(
     >>> check(50)  # OK
     >>> check(200) # raises ValidationError
     """
+
     def _check(value: Any) -> None:
         try:
             in_range = low <= value <= high
@@ -1425,6 +1376,7 @@ def length(
     >>> check("hi") # OK
     >>> check("x")  # raises ValidationError
     """
+
     def _check(value: Any) -> None:
         try:
             n = len(value)
@@ -1468,14 +1420,14 @@ def custom(
     >>> is_even(4) # OK
     >>> is_even(3) # raises ValidationError
     """
+
     def _check(value: Any) -> None:
         try:
             result = fn(value)
         except ValidationError:
             raise
         except Exception as exc:
-            raise ValidationError(
-                msg or "Custom validation failed") from exc
+            raise ValidationError(msg or "Custom validation failed") from exc
         if result is False:
             raise ValidationError(msg or "Custom validation failed")
 

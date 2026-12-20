@@ -28,10 +28,18 @@ import inspect
 from typing import Any, Callable, TypeVar
 
 from .buffer import Reader
-from .encoding import (decode_base64, decode_base85, decode_hex,
-                       get_default_encoding)
-from .exceptions import (HandlerNotFoundError, PrefixConflictError,
-                         TgPackError, UnpackError)
+from .encoding import (
+    decode_base64,
+    decode_base85,
+    decode_hex,
+    get_default_encoding,
+)
+from .exceptions import (
+    HandlerNotFoundError,
+    PrefixConflictError,
+    TgPackError,
+    UnpackError,
+)
 from .schema import CallbackData, decode_prefix
 
 _H = TypeVar("_H", bound=Callable[..., Any])
@@ -66,11 +74,9 @@ class CallbackRouter:
             for schema in schemas:
                 self.register(schema)
 
-
     def __repr__(self) -> str:
         names = [s.__name__ for s in self._schemas.values()]
         return f"CallbackRouter({names})"
-
 
     def __contains__(self, item: Any) -> bool:
         """
@@ -93,7 +99,6 @@ class CallbackRouter:
             return prefix is not None and self._schemas.get(prefix) is item
         return False
 
-
     def __len__(self) -> int:
         """
         Number of registered schemas.
@@ -105,12 +110,11 @@ class CallbackRouter:
         """
         return len(self._schemas)
 
-
     @property
     def schemas(self) -> dict[int, type[CallbackData]]:
         """
         Read-only copy of the prefix -> schema mapping.
-    
+
         Returns
         -------
         dict[int, type[CallbackData]]
@@ -118,11 +122,8 @@ class CallbackRouter:
         """
         return dict(self._schemas)
 
-
     def _resolve_handler(
-        self,
-        data: str | bytes | bytearray | memoryview,
-        encoding: str | None
+        self, data: str | bytes | bytearray | memoryview, encoding: str | None
     ) -> tuple[CallbackData, Callable[..., Any]]:
         """
         Unpack *data* and look up the registered handler for its schema.
@@ -149,9 +150,10 @@ class CallbackRouter:
         prefix = type(obj)._prefix
         handler = self._handlers.get(prefix) if prefix is not None else None
         if handler is None:
-            raise HandlerNotFoundError(f"No handler registered for schema {type(obj).__name__}")
+            raise HandlerNotFoundError(
+                f"No handler registered for schema {type(obj).__name__}"
+            )
         return obj, handler
-
 
     def register(self, schema: type[CallbackData]) -> CallbackRouter:
         """
@@ -188,7 +190,6 @@ class CallbackRouter:
         self._schemas[prefix] = schema
         return self
 
-
     def unregister(self, schema: type[CallbackData]) -> None:
         """
         Remove a schema from the router.
@@ -202,7 +203,6 @@ class CallbackRouter:
         if prefix is not None and self._schemas.get(prefix) is schema:
             del self._schemas[prefix]
             self._handlers.pop(prefix, None)
-
 
     def on(self, schema: type[CallbackData]) -> Callable[[_H], _H]:
         """
@@ -241,14 +241,13 @@ class CallbackRouter:
 
         return _decorator
 
-
     async def dispatch(
         self,
         data: str | bytes | bytearray | memoryview,
         /,
         *args: Any,
         encoding: str | None = None,
-        **kwargs: Any
+        **kwargs: Any,
     ) -> Any:
         """
         Unpack *data* and invoke the registered handler (sync or async).
@@ -277,14 +276,13 @@ class CallbackRouter:
             return await result
         return result
 
-
     def dispatch_sync(
         self,
         data: str | bytes | bytearray | memoryview,
         /,
         *args: Any,
         encoding: str | None = None,
-        **kwargs: Any
+        **kwargs: Any,
     ) -> Any:
         """
         Synchronously unpack *data* and invoke the registered sync handler.
@@ -322,7 +320,6 @@ class CallbackRouter:
                 f"Handler {handler_name!r} is async; use 'await router.dispatch(...)'"
             )
         return result
-    
 
     def get_schema(self, prefix: int) -> type[CallbackData] | None:
         """
@@ -340,12 +337,11 @@ class CallbackRouter:
         """
         return self._schemas.get(prefix)
 
-
     def unpack(
         self,
         data: str | bytes | bytearray | memoryview,
         *,
-        encoding: str | None = None
+        encoding: str | None = None,
     ) -> CallbackData:
         """
         Decode and route callback data to the correct schema.
@@ -396,7 +392,6 @@ class CallbackRouter:
             raise ValueError(f"Unknown encoding: {encoding!r}")
         return self.unpack_bytes(raw)
 
-
     def unpack_bytes(self, data: bytes | bytearray | memoryview) -> CallbackData:
         """
         Route raw bytes to the correct schema.
@@ -424,12 +419,11 @@ class CallbackRouter:
             raise UnpackError(f"Unknown prefix {prefix}, no schema registered")
         return schema._unpack_from_reader(reader)
 
-
     def try_unpack(
         self,
         data: str | bytes | bytearray | memoryview,
         *,
-        encoding: str | None = None
+        encoding: str | None = None,
     ) -> CallbackData | None:
         """
         Try to unpack, returning ``None`` on :class:`~tgpack.exceptions.TgPackError`.
@@ -454,9 +448,9 @@ class CallbackRouter:
         except TgPackError:
             return None
 
-
     def try_unpack_bytes(
-        self, data: bytes | bytearray | memoryview
+        self,
+        data: bytes | bytearray | memoryview,
     ) -> CallbackData | None:
         """
         Try to unpack raw bytes, returning ``None`` on

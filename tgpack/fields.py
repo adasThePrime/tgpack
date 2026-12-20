@@ -41,7 +41,6 @@ class _MissingSentinel:
     def __repr__(self) -> str:
         return "MISSING"
 
-
     def __bool__(self) -> bool:
         return False
 
@@ -86,7 +85,6 @@ class Field:
             return self.min_size
         return None
 
-
     def validate(self, value: Any) -> None:
         """
         Validate that *value* is acceptable for this field.
@@ -103,7 +101,6 @@ class Field:
         """
         raise NotImplementedError
 
-
     def write(self, buf: Buffer, value: Any) -> None:
         """
         Serialize *value* into *buf*.
@@ -116,7 +113,6 @@ class Field:
             Value to serialize.
         """
         raise NotImplementedError
-
 
     def read(self, reader: Reader) -> Any:
         """
@@ -133,7 +129,6 @@ class Field:
             The deserialized value.
         """
         raise NotImplementedError
-
 
     def size_of(self, value: Any) -> int:
         """
@@ -190,15 +185,22 @@ class FieldInfo:
         ``True`` if *validators* is non-empty.
     """
 
-    __slots__ = ("name", "field", "default", "validators", "has_default", "is_maybe",
-                 "has_validators")
+    __slots__ = (
+        "name",
+        "field",
+        "default",
+        "validators",
+        "has_default",
+        "is_maybe",
+        "has_validators",
+    )
 
     def __init__(
         self,
         name: str,
         field: Field,
         default: Any = MISSING,
-        validators: list[Callable] | None = None
+        validators: list[Callable] | None = None,
     ) -> None:
         self.name = name
         self.field = field
@@ -239,7 +241,6 @@ class FieldSpec:
         self.default = default
         self.validators = validators or []
 
-
     def __repr__(self) -> str:
         return f"FieldSpec(default={self.default!r}, validators={self.validators!r})"
 
@@ -258,15 +259,18 @@ class _IntField(Field):
         Whether the integer is signed.
     """
 
-    __slots__ = ("_fmt", "_struct", "_size", "_signed", "_lo", "_hi", "min_size",
-                 "max_size")
+    __slots__ = (
+        "_fmt",
+        "_struct",
+        "_size",
+        "_signed",
+        "_lo",
+        "_hi",
+        "min_size",
+        "max_size",
+    )
 
-    def __init__(
-        self,
-        fmt: str,
-        size: int,
-        signed: bool
-    ) -> None:
+    def __init__(self, fmt: str, size: int, signed: bool) -> None:
         self._fmt = f"!{fmt}"
         self._struct = struct.Struct(self._fmt)
         self._size = size
@@ -279,7 +283,6 @@ class _IntField(Field):
             self._hi = (1 << (size * 8)) - 1
         self.min_size = size
         self.max_size = size
-
 
     def validate(self, value: Any) -> None:
         """
@@ -300,7 +303,6 @@ class _IntField(Field):
         if value < self._lo or value > self._hi:
             raise ValidationError(f"Value out of range {self._lo} to {self._hi}")
 
-
     def write(self, buf: Buffer, value: int) -> None:
         """
         Serialize the integer.
@@ -313,7 +315,6 @@ class _IntField(Field):
             Integer value.
         """
         buf._buf.extend(self._struct.pack(value))
-
 
     def read(self, reader: Reader) -> int:
         """
@@ -354,7 +355,6 @@ class UInt8(_IntField):
     def __init__(self) -> None:
         super().__init__("B", 1, False)
 
-
     def write(self, buf: Buffer, value: int) -> None:
         """
         Serialize an unsigned 8-bit integer directly as a single byte.
@@ -367,7 +367,6 @@ class UInt8(_IntField):
             Integer value (0-255).
         """
         buf._buf.append(value)
-
 
     def read(self, reader: Reader) -> int:
         """
@@ -422,7 +421,6 @@ class Int8(_IntField):
     def __init__(self) -> None:
         super().__init__("b", 1, True)
 
-
     def write(self, buf: Buffer, value: int) -> None:
         """
         Serialize a signed 8-bit integer directly as a single byte.
@@ -437,7 +435,6 @@ class Int8(_IntField):
         if value < -128 or value > 127:
             raise ValueError("Int8 value out of range -128 to 127")
         buf._buf.append(value & 0xFF)
-
 
     def read(self, reader: Reader) -> int:
         """
@@ -635,7 +632,6 @@ class VarInt(Field):
         if value > 0xFFFFFFFF:
             raise ValidationError("VarInt value exceeds 32-bit maximum")
 
-
     def write(self, buf: Buffer, value: int) -> None:
         """
         Serialize using LEB128 encoding.
@@ -648,7 +644,6 @@ class VarInt(Field):
             Non-negative integer.
         """
         _write_varint(buf, value)
-
 
     def read(self, reader: Reader) -> int:
         """
@@ -665,7 +660,6 @@ class VarInt(Field):
             The deserialized non-negative integer.
         """
         return _read_varint(reader)
-
 
     def size_of(self, value: int) -> int:
         """
@@ -714,7 +708,6 @@ class SVarInt(Field):
         """
         return ((value << 1) ^ (value >> 31)) & 0xFFFFFFFF
 
-
     @staticmethod
     def _zigzag_decode(value: int) -> int:
         """
@@ -726,7 +719,6 @@ class SVarInt(Field):
             Unsigned integer.
         """
         return (value >> 1) ^ -(value & 1)
-
 
     def validate(self, value: Any) -> None:
         """
@@ -749,7 +741,6 @@ class SVarInt(Field):
                 "SVarInt value out of range -2,147,483,648 to 2,147,483,647"
             )
 
-
     def write(self, buf: Buffer, value: int) -> None:
         """
         Serialize a 32-bit signed integer using ZigZag + LEB128.
@@ -762,7 +753,6 @@ class SVarInt(Field):
             Signed 32-bit integer to serialize.
         """
         _write_varint(buf, self._zigzag_encode(value))
-
 
     def read(self, reader: Reader) -> int:
         """
@@ -779,7 +769,6 @@ class SVarInt(Field):
             Decoded signed 32-bit integer.
         """
         return self._zigzag_decode(_read_varint(reader))
-
 
     def size_of(self, value: int) -> int:
         """
@@ -827,7 +816,6 @@ class Bool(Field):
         if not isinstance(value, (bool, int)):
             raise ValidationError(f"Expected bool or int, got {type(value).__name__}")
 
-
     def write(self, buf: Buffer, value: Any) -> None:
         """
         Serialize the boolean.
@@ -840,7 +828,6 @@ class Bool(Field):
             Truthy/falsy value.
         """
         buf.write_byte(0x01 if value else 0x00)
-
 
     def read(self, reader: Reader) -> bool:
         """
@@ -890,7 +877,6 @@ class _FloatField(Field):
         self.min_size = size
         self.max_size = size
 
-
     def validate(self, value: Any) -> None:
         """
         Validate a numeric value.
@@ -914,7 +900,6 @@ class _FloatField(Field):
                 f"Value out of range for {type(self).__name__}"
             ) from exc
 
-
     def write(self, buf: Buffer, value: float) -> None:
         """
         Serialize the float.
@@ -927,7 +912,6 @@ class _FloatField(Field):
             Numeric value.
         """
         buf._buf.extend(self._struct.pack(value))
-
 
     def read(self, reader: Reader) -> float:
         """
@@ -1027,10 +1011,9 @@ class Str(Field):
             "__slots__": (),
             "_max_bytes": max_bytes,
             "min_size": 1,
-            "max_size": _varint_size(max_bytes) + max_bytes
+            "max_size": _varint_size(max_bytes) + max_bytes,
         }
         return type(f"Str[{max_bytes}]", (cls,), ns)
-
 
     def validate(self, value: Any) -> None:
         """
@@ -1066,7 +1049,6 @@ class Str(Field):
                 f"exceeds limit of {self._max_bytes}"
             )
 
-
     def write(self, buf: Buffer, value: str) -> None:
         """
         Serialize the string with varint length prefix.
@@ -1081,7 +1063,6 @@ class Str(Field):
         encoded = value.encode("utf-8")
         _write_varint(buf, len(encoded))
         buf.write(encoded)
-
 
     def read(self, reader: Reader) -> str:
         """
@@ -1113,7 +1094,6 @@ class Str(Field):
             return data.decode("utf-8")
         except UnicodeDecodeError as exc:
             raise UnpackError(f"Invalid UTF-8 in {type(self).__name__}") from exc
-
 
     def size_of(self, value: str) -> int:
         """
@@ -1186,10 +1166,9 @@ class FixedStr(Field):
             "_size": size,
             "_requires_params": False,
             "min_size": size,
-            "max_size": size
+            "max_size": size,
         }
         return type(f"FixedStr[{size}]", (cls,), ns)
-
 
     def validate(self, value: Any) -> None:
         """
@@ -1225,7 +1204,6 @@ class FixedStr(Field):
                 f"exceeds fixed size {self._size}"
             )
 
-
     def write(self, buf: Buffer, value: str) -> None:
         """
         Serialize zero-padded to exactly ``_size`` bytes.
@@ -1239,7 +1217,6 @@ class FixedStr(Field):
         """
         encoded = value.encode("utf-8")
         buf.write(encoded.ljust(self._size, b"\x00"))
-
 
     def read(self, reader: Reader) -> str:
         """
@@ -1292,7 +1269,6 @@ class RawBytes(Field):
         if not isinstance(value, bytes):
             raise ValidationError(f"Expected bytes, got {type(value).__name__}")
 
-
     def write(self, buf: Buffer, value: bytes) -> None:
         """
         Serialize with varint length prefix.
@@ -1306,7 +1282,6 @@ class RawBytes(Field):
         """
         _write_varint(buf, len(value))
         buf.write(value)
-
 
     def read(self, reader: Reader) -> bytes:
         """
@@ -1374,10 +1349,9 @@ class FixedBytes(Field):
             "_size": size,
             "_requires_params": False,
             "min_size": size,
-            "max_size": size
+            "max_size": size,
         }
         return type(f"FixedBytes[{size}]", (cls,), ns)
-
 
     def validate(self, value: Any) -> None:
         """
@@ -1400,7 +1374,6 @@ class FixedBytes(Field):
                 f"Data is {len(value)} bytes, exceeds fixed size {self._size}"
             )
 
-
     def write(self, buf: Buffer, value: bytes) -> None:
         """
         Serialize zero-padded to exactly ``_size`` bytes.
@@ -1413,7 +1386,6 @@ class FixedBytes(Field):
             Byte data.
         """
         buf.write(value.ljust(self._size, b"\x00"))
-
 
     def read(self, reader: Reader) -> bytes:
         """
@@ -1446,15 +1418,19 @@ class _EnumField(Field):
         Byte width.
     """
 
-    __slots__ = ("_enum_cls", "_fmt", "_struct", "_size", "_lo", "_hi", "_value_map",
-                 "min_size", "max_size")
+    __slots__ = (
+        "_enum_cls",
+        "_fmt",
+        "_struct",
+        "_size",
+        "_lo",
+        "_hi",
+        "_value_map",
+        "min_size",
+        "max_size",
+    )
 
-    def __init__(
-        self,
-        enum_cls: type[IntEnum],
-        fmt: str,
-        size: int
-    ) -> None:
+    def __init__(self, enum_cls: type[IntEnum], fmt: str, size: int) -> None:
         self._enum_cls = enum_cls
         self._fmt = f"!{fmt}"
         self._struct = struct.Struct(self._fmt)
@@ -1467,7 +1443,6 @@ class _EnumField(Field):
         self._value_map = value_map
         self.min_size = size
         self.max_size = size
-
 
     def validate(self, value: Any) -> None:
         """
@@ -1493,7 +1468,6 @@ class _EnumField(Field):
                 f"for {type(self).__name__}"
             )
 
-
     def write(self, buf: Buffer, value: int) -> None:
         """
         Serialize the enum/int value.
@@ -1509,7 +1483,6 @@ class _EnumField(Field):
             buf._buf.append(int(value))
         else:
             buf._buf.extend(self._struct.pack(int(value)))
-
 
     def read(self, reader: Reader) -> int:
         """
@@ -1722,10 +1695,9 @@ class Maybe(Field):
             "_inner": inner_inst,
             "_requires_params": False,
             "min_size": 1,
-            "max_size": 1 + inner_inst.max_size
+            "max_size": 1 + inner_inst.max_size,
         }
         return type(f"Maybe[{inner.__name__}]", (cls,), ns)
-
 
     def validate(self, value: Any) -> None:
         """
@@ -1744,7 +1716,6 @@ class Maybe(Field):
         if value is not None:
             self._inner.validate(value)
 
-
     def write(self, buf: Buffer, value: Any) -> None:
         """
         Serialize with presence byte.
@@ -1761,7 +1732,6 @@ class Maybe(Field):
         else:
             buf.write_byte(0x01)
             self._inner.write(buf, value)
-
 
     def read(self, reader: Reader) -> Any:
         """
@@ -1844,11 +1814,10 @@ class BitFlags(Field):
             "_flag_names": names,
             "_requires_params": False,
             "min_size": 1,
-            "max_size": 1
+            "max_size": 1,
         }
         label = ", ".join(f'"{n}"' for n in names)
         return type(f"BitFlags[{label}]", (cls,), ns)
-
 
     def validate(self, value: Any) -> None:
         """
@@ -1882,7 +1851,6 @@ class BitFlags(Field):
             if value < 0 or value > max_mask:
                 raise ValidationError(f"Bitmask {value} out of range 0 to {max_mask}")
 
-
     def write(self, buf: Buffer, value: dict[str, bool] | int) -> None:
         """
         Serialize flags to a single bitmask byte.
@@ -1902,7 +1870,6 @@ class BitFlags(Field):
                 if value.get(name, False):
                     result |= 1 << i
             buf.write_byte(result)
-
 
     def read(self, reader: Reader) -> dict[str, bool]:
         """
@@ -1978,10 +1945,9 @@ class Bits(Field):
             "_max_val": (1 << width) - 1,
             "_requires_params": False,
             "min_size": nbytes,
-            "max_size": nbytes
+            "max_size": nbytes,
         }
         return type(f"Bits[{width}]", (cls,), ns)
-
 
     def validate(self, value: Any) -> None:
         """
@@ -2004,7 +1970,6 @@ class Bits(Field):
                 f"{type(self).__name__} value {value} out of range 0 to {self._max_val}"
             )
 
-
     def write(self, buf: Buffer, value: int) -> None:
         """
         Serialize the unsigned N-bit integer in big-endian byte order.
@@ -2017,7 +1982,6 @@ class Bits(Field):
             Unsigned integer to write.
         """
         buf.write(value.to_bytes(self.min_size, "big"))
-
 
     def read(self, reader: Reader) -> int:
         """
@@ -2096,10 +2060,9 @@ class BitStruct(Field):
             "_total_bits": total_bits,
             "_requires_params": False,
             "min_size": nbytes,
-            "max_size": nbytes
+            "max_size": nbytes,
         }
         return type(f"BitStruct[{label}]", (cls,), ns)
-
 
     @classmethod
     def __class_getitem__(
@@ -2166,7 +2129,6 @@ class BitStruct(Field):
 
         return cls._build_type(items)
 
-
     def validate(self, value: Any) -> None:
         """
         Validate a dictionary of named bit-field values.
@@ -2206,7 +2168,6 @@ class BitStruct(Field):
                     f"BitStruct field {k!r} value {iv} out of range 0 to {max_v}"
                 )
 
-
     def write(self, buf: Buffer, value: dict[str, int]) -> None:
         """
         Pack named bit-fields LSB-first into ``ceil(total_bits / 8)`` little-endian
@@ -2227,7 +2188,6 @@ class BitStruct(Field):
             if v:
                 acc |= (int(v) & mask) << offset
         buf._buf.extend(acc.to_bytes(self.min_size, "little"))
-
 
     def read(self, reader: Reader) -> dict[str, int]:
         """
@@ -2252,8 +2212,7 @@ class BitStruct(Field):
         if acc >> self._total_bits:
             raise UnpackError("BitStruct contains non-zero padding bits")
         return {
-            name: (acc >> offset) & mask
-            for name, offset, mask, _ in self._bit_specs
+            name: (acc >> offset) & mask for name, offset, mask, _ in self._bit_specs
         }
 
 
@@ -2282,7 +2241,6 @@ class UUID(Field):
         if not isinstance(value, uuid.UUID):
             raise ValidationError(f"Expected UUID, got {type(value).__name__}")
 
-
     def write(self, buf: Buffer, value: uuid.UUID) -> None:
         """
         Serialize a UUID as 16 raw bytes.
@@ -2295,7 +2253,6 @@ class UUID(Field):
             UUID instance to write.
         """
         buf.write(value.bytes)
-
 
     def read(self, reader: Reader) -> uuid.UUID:
         """
@@ -2332,7 +2289,7 @@ class Timestamp32(Field):
     def validate(self, value: Any) -> None:
         """
         Validate a timezone-aware :class:`datetime.datetime` within 32-bit epoch range.
-        
+
         Parameters
         ----------
         value : Any
@@ -2354,7 +2311,6 @@ class Timestamp32(Field):
                 f"Timestamp32 epoch {raw_ts} out of range 0 to 4,294,967,295"
             )
 
-
     def write(self, buf: Buffer, value: datetime) -> None:
         """
         Serialize a timezone-aware datetime as a big-endian 4-byte unsigned epoch.
@@ -2367,7 +2323,6 @@ class Timestamp32(Field):
             Timezone-aware datetime to write.
         """
         buf._buf.extend(self._struct.pack(int(value.timestamp())))
-
 
     def read(self, reader: Reader) -> datetime:
         """
@@ -2388,8 +2343,7 @@ class Timestamp32(Field):
         data = reader._data
         if end > len(data):
             raise UnpackError(
-                f"Need 4 bytes at offset {pos}, "
-                f"but only {len(data) - pos} remain"
+                f"Need 4 bytes at offset {pos}, " f"but only {len(data) - pos} remain"
             )
         reader._pos = end
         ts = self._struct.unpack_from(data, pos)[0]
@@ -2417,9 +2371,7 @@ class Array(Field):
 
     @classmethod
     @functools.lru_cache(maxsize=256)
-    def _build_type(
-        cls, inner: type[Field], max_len: int | None
-    ) -> type[Array]:
+    def _build_type(cls, inner: type[Field], max_len: int | None) -> type[Array]:
         """
         Construct and cache a configured ``Array`` subclass.
 
@@ -2456,10 +2408,9 @@ class Array(Field):
             "_max_len": max_len,
             "_requires_params": False,
             "min_size": 1,
-            "max_size": mx
+            "max_size": mx,
         }
         return type(f"Array[{label}]", (cls,), ns)
-
 
     @classmethod
     def __class_getitem__(
@@ -2510,7 +2461,6 @@ class Array(Field):
             )
         return cls._build_type(inner, max_len)
 
-
     def validate(self, value: Any) -> None:
         """
         Validate a sequence of items against length and inner-field constraints.
@@ -2527,9 +2477,7 @@ class Array(Field):
             fails inner validation.
         """
         if not isinstance(value, (list, tuple)):
-            raise ValidationError(
-                f"Expected list or tuple, got {type(value).__name__}"
-            )
+            raise ValidationError(f"Expected list or tuple, got {type(value).__name__}")
         if self._max_len is not None and len(value) > self._max_len:
             raise ValidationError(
                 f"Array length {len(value)} exceeds maximum {self._max_len}"
@@ -2537,7 +2485,6 @@ class Array(Field):
         validate_item = self._inner.validate
         for item in value:
             validate_item(item)
-
 
     def write(self, buf: Buffer, value: list[Any] | tuple[Any, ...]) -> None:
         """
@@ -2555,8 +2502,7 @@ class Array(Field):
         for item in value:
             write_item(buf, item)
 
-
-    def read(self, reader : Reader) -> list[Any]:
+    def read(self, reader: Reader) -> list[Any]:
         """
         Deserialize a length-prefixed list of items from *reader*.
 
@@ -2577,12 +2523,9 @@ class Array(Field):
         """
         count = _read_varint(reader)
         if self._max_len is not None and count > self._max_len:
-            raise UnpackError(
-                f"Array length {count} exceeds maximum {self._max_len}"
-            )
+            raise UnpackError(f"Array length {count} exceeds maximum {self._max_len}")
         read_item = self._inner.read
         return [read_item(reader) for _ in range(count)]
-
 
     def size_of(self, value: list[Any] | tuple[Any, ...]) -> int:
         """
@@ -2768,7 +2711,7 @@ def field(
     lt: int | float | None = None,
     check: Callable | list[Callable] | None = None,
     pattern: str | None = None,
-    validator: Callable | None = None
+    validator: Callable | None = None,
 ) -> FieldSpec:
     """
     Configure a schema field with defaults and validators.
@@ -2849,7 +2792,7 @@ def custom_type(
     encode: Callable[[Any], bytes],
     decode: Callable[[bytes], Any],
     size: int,
-    check: Callable[[Any], None] | None = None
+    check: Callable[[Any], None] | None = None,
 ) -> type[Field]:
     """
     Create a fixed-size custom field type from encode/decode functions.
@@ -2947,7 +2890,6 @@ def custom_type(
                         f"{name}: validation failed for {value!r}"
                     ) from exc
 
-
         def write(self, buf: Buffer, value: Any) -> None:
             try:
                 data = _encode(value)
@@ -2964,7 +2906,6 @@ def custom_type(
                     f"{name}: encode() returned {len(data)} bytes, expected {_size}"
                 )
             buf.write(bytes(data))
-
 
         def read(self, reader: Reader) -> Any:
             data = reader.read(_size)

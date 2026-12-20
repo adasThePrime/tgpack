@@ -25,12 +25,26 @@ from enum import IntEnum
 from typing import Any, ClassVar, TypeVar, get_origin
 
 from .buffer import Buffer, Reader
-from .encoding import (CALLBACK_DATA_MAX_BYTES, check_size, decode_base64,
-                       decode_base85, decode_hex, encode_base64, encode_base85,
-                       encode_hex, get_default_encoding)
+from .encoding import (
+    CALLBACK_DATA_MAX_BYTES,
+    check_size,
+    decode_base64,
+    decode_base85,
+    decode_hex,
+    encode_base64,
+    encode_base85,
+    encode_hex,
+    get_default_encoding,
+)
 from .exceptions import SchemaError, SizeLimitError, UnpackError
-from .fields import (MISSING, Field, FieldInfo, FieldSpec, Maybe,
-                     _create_field_instance)
+from .fields import (
+    MISSING,
+    Field,
+    FieldInfo,
+    FieldSpec,
+    Maybe,
+    _create_field_instance,
+)
 
 
 def _validate_field_value(fi: FieldInfo, value: Any) -> None:
@@ -142,7 +156,7 @@ class _CallbackMeta(type):
         bases: tuple[type, ...],
         namespace: dict[str, Any],
         prefix: int | None = None,
-        **kwargs: Any
+        **kwargs: Any,
     ) -> _CallbackMeta:
         cls = super().__new__(mcs, name, bases, namespace, **kwargs)
 
@@ -174,9 +188,7 @@ class _CallbackMeta(type):
             for fi in getattr(base, "_fields", ()):
                 inherited[fi.name] = fi
 
-        own_annotations: dict[str, Any] = dict(
-            getattr(cls, "__annotations__", {})
-        )
+        own_annotations: dict[str, Any] = dict(getattr(cls, "__annotations__", {}))
         module = sys.modules.get(cls.__module__)
         globalns: dict[str, Any] = (
             getattr(module, "__dict__", {}) if module is not None else {}
@@ -264,17 +276,15 @@ class _CallbackMeta(type):
 
         return cls
 
-
     def __init__(
         cls,
         name: str,
         bases: tuple[type, ...],
         namespace: dict[str, Any],
         prefix: int | None = None,
-        **kwargs: Any
+        **kwargs: Any,
     ) -> None:
         super().__init__(name, bases, namespace)
-
 
     def __repr__(cls) -> str:
         if cls._fields:
@@ -325,7 +335,6 @@ class CallbackData(metaclass=_CallbackMeta):
     def __init_subclass__(cls, prefix: int | None = None, **kwargs: Any) -> None:
         super().__init_subclass__(**kwargs)
 
-
     def __init__(self, **kwargs: Any) -> None:
         if not (kwargs.keys() <= self._field_name_set):
             extra = kwargs.keys() - self._field_name_set
@@ -340,8 +349,7 @@ class CallbackData(metaclass=_CallbackMeta):
                 value = fi.default
             else:
                 raise TypeError(
-                    f"{type(self).__name__}() missing required field "
-                    f"'{fi.name}'"
+                    f"{type(self).__name__}() missing required field " f"'{fi.name}'"
                 )
             fi.field.validate(value)
             if fi.has_validators and not (fi.is_maybe and value is None):
@@ -349,18 +357,13 @@ class CallbackData(metaclass=_CallbackMeta):
                     v(value)
             object.__setattr__(self, fi.name, value)
 
-
     def __setattr__(self, name: str, value: Any) -> None:
         raise AttributeError(
             f"{type(self).__name__} instances are immutable; use .copy() instead"
         )
 
-
     def __delattr__(self, name: str) -> None:
-        raise AttributeError(
-            f"{type(self).__name__} instances are immutable"
-        )
-
+        raise AttributeError(f"{type(self).__name__} instances are immutable")
 
     def __repr__(self) -> str:
         parts = ", ".join(
@@ -368,22 +371,17 @@ class CallbackData(metaclass=_CallbackMeta):
         )
         return f"{type(self).__name__}({parts})"
 
-    
     def __eq__(self, other: object) -> bool:
         if type(self) is not type(other):
             return NotImplemented
         return all(
-            getattr(self, fi.name) == getattr(other, fi.name)
-            for fi in self._fields
+            getattr(self, fi.name) == getattr(other, fi.name) for fi in self._fields
         )
-
 
     def __hash__(self) -> int:
         return hash(
-            (type(self),)
-            + tuple(getattr(self, fi.name) for fi in self._fields)
+            (type(self),) + tuple(getattr(self, fi.name) for fi in self._fields)
         )
-
 
     @classmethod
     def _unpack_from_reader(cls: type[_T], reader: Reader) -> _T:
@@ -415,20 +413,19 @@ class CallbackData(metaclass=_CallbackMeta):
             object.__setattr__(obj, fi.name, value)
         return obj
 
-
     @classmethod
     def unpack(
         cls: type[_T],
         data: str | bytes | bytearray | memoryview,
         *,
-        encoding: str | None = None
+        encoding: str | None = None,
     ) -> _T:
         """
         Unpack callback data from a string or bytes.
-    
+
         Accepts both encoded strings and raw bytes. When *data* is ``bytes`` it is
         treated as raw packed data and the *encoding* parameter is ignored.
-    
+
         Parameters
         ----------
         data : str | bytes | bytearray | memoryview
@@ -436,12 +433,12 @@ class CallbackData(metaclass=_CallbackMeta):
         encoding : str, optional
             Encoding of the packed data if *data* is a string. One of
             :data:`~tgpack.encoding.SUPPORTED_ENCODINGS`.
-    
+
         Returns
         -------
         CallbackData
             An instance of this schema class.
-    
+
         Raises
         ------
         ValueError
@@ -472,31 +469,28 @@ class CallbackData(metaclass=_CallbackMeta):
             raise ValueError(f"Unknown encoding: {encoding!r}")
         return cls.unpack_bytes(raw)
 
-
     @classmethod
-    def unpack_bytes(
-        cls: type[_T], data: bytes | bytearray | memoryview
-    ) -> _T:
+    def unpack_bytes(cls: type[_T], data: bytes | bytearray | memoryview) -> _T:
         """
         Unpack callback data from raw bytes.
-    
+
         Parameters
         ----------
         data : bytes | bytearray | memoryview
             Raw binary data (as produced by :meth:`pack_bytes`).
-    
+
         Returns
         -------
         CallbackData
             An instance of this schema class.
-            
+
         Raises
         ------
         UnpackError
             If the data is malformed or does not match the expected schema.
         """
         reader = Reader(data)
-    
+
         if cls._prefix is not None:
             prefix = decode_prefix(reader)
             if prefix != cls._prefix:
@@ -504,52 +498,45 @@ class CallbackData(metaclass=_CallbackMeta):
                     f"Expected prefix {cls._prefix} for "
                     f"{cls.__name__}, got {prefix}"
                 )
-    
-        return cls._unpack_from_reader(reader)
 
+        return cls._unpack_from_reader(reader)
 
     @classmethod
     def min_size(cls) -> int:
         """
         Minimum packed size in bytes.
-    
+
         Returns
         -------
         int
             Sum of prefix and all fields' minimum sizes.
         """
-        return len(cls._prefix_bytes) + sum(
-            fi.field.min_size for fi in cls._fields
-        )
-
+        return len(cls._prefix_bytes) + sum(fi.field.min_size for fi in cls._fields)
 
     @classmethod
     def max_size(cls) -> int | float:
         """
         Maximum packed size in bytes.
-    
+
         Returns
         -------
         int | float
             Sum of prefix size and all fields' maximum sizes (``float("inf")`` if any
             field is unbounded).
         """
-        return len(cls._prefix_bytes) + sum(
-            fi.field.max_size for fi in cls._fields
-        )
-
+        return len(cls._prefix_bytes) + sum(fi.field.max_size for fi in cls._fields)
 
     @classmethod
     def fits(cls, encoding: str | None = None) -> bool:
         """
         Check if worst-case size fits Telegram's callback-data limit.
-    
+
         Parameters
         ----------
         encoding : str, optional
             Encoding to check against. One of
             :data:`~tgpack.encoding.SUPPORTED_ENCODINGS`.
-    
+
         Returns
         -------
         bool
@@ -571,7 +558,6 @@ class CallbackData(metaclass=_CallbackMeta):
             raise ValueError(f"Unknown encoding: {encoding!r}")
         return encoded_len <= CALLBACK_DATA_MAX_BYTES
 
-
     @classmethod
     def describe(cls) -> None:
         """Print a human-readable description of the schema and its fields to stdout."""
@@ -579,8 +565,7 @@ class CallbackData(metaclass=_CallbackMeta):
         if cls._prefix is not None:
             n = len(cls._prefix_bytes)
             lines.append(
-                f"  Prefix: {cls._prefix} "
-                f"({n} byte{'s' if n != 1 else ''})"
+                f"  Prefix: {cls._prefix} " f"({n} byte{'s' if n != 1 else ''})"
             )
         for fi in cls._fields:
             field_type = type(fi.field).__name__
@@ -591,9 +576,7 @@ class CallbackData(metaclass=_CallbackMeta):
             else:
                 size_str = f"{fi.field.min_size}-{fi.field.max_size}"
             default_str = f" = {fi.default!r}" if fi.has_default else ""
-            lines.append(
-                f"  {fi.name}: {field_type} ({size_str} bytes){default_str}"
-            )
+            lines.append(f"  {fi.name}: {field_type} ({size_str} bytes){default_str}")
         mx = cls.max_size()
         if mx == float("inf"):
             lines.append(f"  Total: {cls.min_size()}+ bytes (unbounded)")
@@ -603,17 +586,16 @@ class CallbackData(metaclass=_CallbackMeta):
         lines.append(f"  Fits in callback_data: {'Yes' if fits else 'NO'}")
         print("\n".join(lines))
 
-
     @classmethod
     def from_dict(cls: type[_T], data: dict[str, Any]) -> _T:
         """
         Create an instance from a dictionary.
-    
+
         Parameters
         ----------
         data : dict[str, Any]
                 Field name -> value mapping.
-    
+
         Returns
         -------
         CallbackData
@@ -621,16 +603,10 @@ class CallbackData(metaclass=_CallbackMeta):
         """
         return cls(**data)
 
-
-    def pack(
-        self,
-        *,
-        encoding: str | None = None,
-        validate_size: bool = True
-    ) -> str:
+    def pack(self, *, encoding: str | None = None, validate_size: bool = True) -> str:
         """
         Pack the callback data into a compact string.
-        
+
         Parameters
         ----------
         encoding : str, optional
@@ -644,7 +620,7 @@ class CallbackData(metaclass=_CallbackMeta):
         -------
         str
             Packed callback data as a string.
-        
+
         Raises
         ------
         SizeLimitError
@@ -670,7 +646,6 @@ class CallbackData(metaclass=_CallbackMeta):
             )
         return result
 
-
     def pack_bytes(self) -> bytes:
         """
         Pack the callback data into raw bytes.
@@ -686,7 +661,6 @@ class CallbackData(metaclass=_CallbackMeta):
             fi.field.write(buf, getattr(self, fi.name))
         return bytes(buf._buf)
 
-
     def byte_size(self) -> int:
         """
         Packed byte count for this instance.
@@ -697,7 +671,6 @@ class CallbackData(metaclass=_CallbackMeta):
             Number of raw bytes when packed.
         """
         return len(self.pack_bytes())
-
 
     def hexdump(self) -> str:
         """
@@ -711,7 +684,6 @@ class CallbackData(metaclass=_CallbackMeta):
         raw = self.pack_bytes()
         hex_str = " ".join(f"{b:02x}" for b in raw)
         return f"{type(self).__name__}: {hex_str}"
-
 
     def to_dict(self) -> dict[str, Any]:
         """
@@ -731,7 +703,6 @@ class CallbackData(metaclass=_CallbackMeta):
                 value = int(value)
             result[fi.name] = value
         return result
-
 
     def copy(self: _T, **overrides: Any) -> _T:
         """
