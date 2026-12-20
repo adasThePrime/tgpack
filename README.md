@@ -690,6 +690,9 @@ Attachment(name="..")             # ValidationError: directory reference
 Attachment(name="..")             # ValidationError: directory reference
 ```
 
+> [!NOTE]
+> `V.safe_path` and `V.filename` perform pure syntax checks with zero filesystem I/O. They do not resolve symlinks on disk or reject Windows reserved device names (`CON`, `NUL`, `PRN`, `AUX`, `COM1`-`COM9`, `LPT1`-`LPT9`). If your bot runs on Windows or serves user-writable directories, validate those in your file-handling layer before opening files.
+
 #### Regex Validators
 
 `V.regex()` returns a `RegexValidator` that works as a **validator** in `field(check=...)` AND provides **match extraction** methods. This is useful when you need to both validate callback data AND parse structured strings.
