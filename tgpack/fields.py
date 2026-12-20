@@ -2519,13 +2519,20 @@ class Array(Field):
         Raises
         ------
         UnpackError
-            If the length exceeds ``max_len`` or bytes are truncated/malformed.
+            If the length exceeds ``max_len``, bytes are truncated/malformed,
+            or an item reader does not advance the buffer position.
         """
         count = _read_varint(reader)
         if self._max_len is not None and count > self._max_len:
             raise UnpackError(f"Array length {count} exceeds maximum {self._max_len}")
         read_item = self._inner.read
-        return [read_item(reader) for _ in range(count)]
+        items: list[Any] = []
+        for _ in range(count):
+            pos = reader._pos
+            items.append(read_item(reader))
+            if reader._pos <= pos:
+                raise UnpackError("Array item reader must advance buffer position")
+        return items
 
     def size_of(self, value: list[Any] | tuple[Any, ...]) -> int:
         """
